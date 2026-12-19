@@ -469,7 +469,8 @@ def test_every_chain_block_carries_the_whole_traceable_chain():
 def test_a_complete_scan_says_so_and_a_partial_scan_says_why():
     complete = scored([make_finding("rsa-2048")], complete=True)
     html = report.build(complete, risk.portfolio_summary(complete.findings))
-    assert "Complete." in html
+    assert "Complete within the declared scope." in html
+    assert "not a claim that every use of" in html
 
     partial = scored([make_finding("rsa-2048")], complete=False,
                      incomplete_reasons=["1 sensor(s) failed"],

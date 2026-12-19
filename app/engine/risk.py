@@ -67,6 +67,32 @@ def _year_fraction(when: dt.date) -> float:
     return when.year + (when - start).days / (end - start).days
 
 
+def triangular_cdf(x: float, a: float, c: float, b: float) -> float:
+    """CDF of the triangular distribution with minimum a, mode c, maximum b.
+
+        F(x) = 0                                  x <= a
+             = (x-a)^2 / ((b-a)(c-a))             a <  x <= c
+             = 1 - (b-x)^2 / ((b-a)(b-c))         c <  x <  b
+             = 1                                  x >= b
+
+    Degenerate scenarios are handled explicitly: a == b is a point mass at a
+    (F jumps from 0 to 1 at a); a == c and c == b each drop the branch whose
+    denominator would be zero. The distribution is continuous except in the
+    point-mass case, so ``<`` and ``<=`` give the same probability.
+    """
+    if not (a <= c <= b):
+        raise ValueError(f"triangular_cdf requires a <= c <= b; got {a}, {c}, {b}")
+    if b == a:
+        return 1.0 if x >= a else 0.0
+    if x <= a:
+        return 0.0
+    if x >= b:
+        return 1.0
+    if x <= c:
+        return (x - a) ** 2 / ((b - a) * (c - a))        # c > a here since x > a
+    return 1.0 - (b - x) ** 2 / ((b - a) * (b - c))      # c < b here since x < b
+
+
 @dataclass
 class QDayModel:
     """An operator-chosen scenario for when a CRQC arrives.
@@ -131,6 +157,11 @@ class QDayModel:
     def sample(self, rng: random.Random) -> float:
         return rng.triangular(self.earliest, self.latest, self.likely)
 
+    def cdf(self, year: float) -> float:
+        """P(arrival <= year) under this scenario. Exact; see triangular_cdf."""
+        return triangular_cdf(year, float(self.earliest), float(self.likely),
+                              float(self.latest))
+
     def to_dict(self) -> dict:
         out = asdict(self)
         out.update({
@@ -180,6 +211,7 @@ MODEL_HNDL = "harvest-now-decrypt-later"
 MODEL_FORGERY = "forgery-after-q-day"
 MODEL_GROVER = "grover-margin"
 MODEL_UNRESOLVED = "unresolved-purpose"
+MODEL_NOT_APPLICABLE = "not-applicable"
 
 
 @dataclass(frozen=True)
@@ -253,6 +285,19 @@ EXPOSURE_MODELS: dict[str, ExposureModel] = {
             "Resolve the purpose and the model will change."),
         consequence="Undetermined until the purpose is resolved.",
     ),
+    MODEL_NOT_APPLICABLE: ExposureModel(
+        key=MODEL_NOT_APPLICABLE,
+        label="No quantum exposure attributed",
+        x_label="not used: the algorithm is not quantum-vulnerable at these parameters",
+        retroactive=False,
+        assumptions=(
+            "The algorithm is classified quantum-safe or hybrid at the detected "
+            "parameters, so the Mosca inequality is not applied to it. That is "
+            "a statement about the algorithm only: it says nothing about key "
+            "management, implementation flaws, or other assets on the same "
+            "path."),
+        consequence="No quantum break is attributed at the detected parameters.",
+    ),
 }
 
 _MODEL_BY_PURPOSE = {
@@ -271,9 +316,15 @@ _MODEL_BY_PURPOSE = {
 def exposure_model_for(purpose: str, algorithm_key: str = "") -> ExposureModel:
     """Which exposure model applies, from the finding's resolved purpose."""
     key = _MODEL_BY_PURPOSE.get(P.normalise(purpose), MODEL_UNRESOLVED)
-    # A symmetric primitive is Grover-limited whatever it is being used for.
     if algorithm_key:
         alg = K.get(algorithm_key)
+        # An algorithm with no known quantum break at these parameters is not
+        # given an exposure. An earlier version chose the model from purpose
+        # alone, so AES-256 used for encryption was "substantially exposed"
+        # under harvest-now-decrypt-later.
+        if alg.quantum_class in (K.SAFE, K.HYBRID):
+            return EXPOSURE_MODELS[MODEL_NOT_APPLICABLE]
+        # A symmetric primitive is Grover-limited whatever it is being used for.
         if alg.quantum_class == K.WEAKENED and alg.primitive in (
                 K.PRIM_BLOCK_CIPHER, K.PRIM_STREAM_CIPHER, K.PRIM_HASH, K.PRIM_MAC):
             key = MODEL_GROVER
@@ -314,24 +365,31 @@ def mosca(shelf_life: float, migration_years: float, qday: QDayModel,
     distribution leaves this asset exposed" — which is a useful thing to know
     and a dangerous thing to quote without its assumptions, so the assumptions
     travel with it.
+
+    The probability is exact: P(X + Y > Z) = F(now + X + Y), where F is the
+    scenario's triangular CDF. Earlier versions sampled it (400 or 2,000
+    seeded draws), which added up to about ±0.05 of sampling error and made
+    the answer depend on the trial count. ``trials`` and ``seed`` are accepted
+    for compatibility and ignored; ``mosca_sampled`` keeps the sampler for
+    comparison.
     """
     model = model or EXPOSURE_MODELS[MODEL_HNDL]
     if now_year is None:
         now_year = _year_fraction(assessment_date())
 
     z = qday.years_from(now_year)
-    exposure = max(0.0, shelf_life + migration_years - z)
 
-    rng = random.Random(seed)
-    hits = 0
-    for _ in range(trials):
-        sampled = qday.sample(rng) - now_year
-        if shelf_life + migration_years > sampled:
-            hits += 1
-    prob = hits / trials
+    if model.key == MODEL_NOT_APPLICABLE:
+        exposure, prob = 0.0, 0.0
+    else:
+        exposure = max(0.0, shelf_life + migration_years - z)
+        prob = qday.cdf(float(now_year) + shelf_life + migration_years)
 
     point = "most likely year" if qday.basis == "mode" else "median year"
-    if exposure <= 0 and prob < 0.25:
+    if model.key == MODEL_NOT_APPLICABLE:
+        verdict = ("No quantum exposure attributed: the algorithm is not "
+                   "quantum-vulnerable at the detected parameters.")
+    elif exposure <= 0 and prob < 0.25:
         verdict = f"Within tolerance at the scenario's {point}."
     elif exposure <= 0:
         verdict = (f"No exposure at the scenario's {point}, but a materially "
@@ -354,7 +412,7 @@ def mosca(shelf_life: float, migration_years: float, qday: QDayModel,
         migration_years=migration_years,
         years_to_qday=round(z, 2),
         exposure_years=round(exposure, 1),
-        probability_exposed=round(prob, 3),
+        probability_exposed=round(prob, 4),
         verdict=verdict,
         model=model.key,
         model_label=model.label,
@@ -370,6 +428,19 @@ def mosca(shelf_life: float, migration_years: float, qday: QDayModel,
             f"{qday.likely}/{qday.latest} (earliest / most likely / latest), "
             f"assessed at {round(float(now_year), 2)}. Not a forecast."),
     )
+
+
+def mosca_sampled(shelf_life: float, migration_years: float, qday: QDayModel,
+                  now_year: float, trials: int = 2000, seed: int = 26164) -> float:
+    """The Monte Carlo estimate earlier versions reported, kept for comparison.
+
+    Used only by tests and the reproducibility notes to show that the exact
+    value and the historical estimate agree within sampling error.
+    """
+    rng = random.Random(seed)
+    hits = sum(1 for _ in range(trials)
+               if shelf_life + migration_years > qday.sample(rng) - now_year)
+    return hits / trials
 
 
 # --------------------------------------------------------------------------
@@ -603,7 +674,7 @@ def score_finding(f: Finding, qday: QDayModel, now_year: Optional[float] = None,
     crit = float(inputs["criticality"].value)
     f.sensitivity = inputs["sensitivity"].value
 
-    m = mosca(shelf, migration, qday, now_year=now_year, trials=400, model=model)
+    m = mosca(shelf, migration, qday, now_year=now_year, model=model)
     f.exposure_years = m.exposure_years
 
     base = CLASS_BASE.get(alg.quantum_class, 26.0) * alg.risk_adjust
@@ -678,6 +749,11 @@ def score_finding(f: Finding, qday: QDayModel, now_year: Optional[float] = None,
         "migration_years": migration,
         "exposure_model": model.key,
         "classical_defect": classical_defect,
+        # Said on every score, because it is the most quotable number here.
+        "interpretation": ("Heuristic priority score on a 0-100 scale: a "
+                           "product of named, hand-set weights. It ranks "
+                           "assets for review; it is not a validated "
+                           "probability of compromise."),
     }
     if state_note:
         f.extra["factors"]["deployment_state_note"] = state_note

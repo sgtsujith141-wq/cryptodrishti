@@ -15,7 +15,7 @@ import html
 import time
 from typing import Any
 
-from . import config
+from . import completeness, config
 from .engine import risk
 from . import models as M
 from .knowledge import algorithms as K
@@ -67,11 +67,17 @@ def _optional_row(label: str, value: str) -> str:
 
 def _status_cell(stats: dict[str, Any]) -> str:
     """Complete or partial, and why. Never silently complete."""
-    if stats.get("complete", True):
-        return ("<strong>Complete.</strong> Every selected sensor ran to "
-                "completion and nothing was refused.")
+    state = completeness.state_of(stats)
+    if state == completeness.COMPLETE:
+        return ("<strong>Complete within the declared scope.</strong> Every "
+                "requested, supported artefact was inspected within the "
+                "configured limits. This is not a claim that every use of "
+                "cryptography in the organisation was found.")
     reasons = stats.get("incomplete_reasons") or ["reason not recorded"]
     items = "".join(f"<li>{_e(r)}</li>" for r in reasons)
+    if state == completeness.FAILED:
+        return (f"<strong class='bad'>FAILED — no requested sensor produced a "
+                f"usable result.</strong><ul class='reasons'>{items}</ul>")
     return (f"<strong class='bad'>PARTIAL — this inventory is incomplete.</strong>"
             f"<ul class='reasons'>{items}</ul>"
             f"<div class='muted'>Absence of a finding below is not evidence of "

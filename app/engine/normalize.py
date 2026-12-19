@@ -82,7 +82,35 @@ def group_key(f: Finding) -> tuple:
     into one row whose evidence no longer says which is which.
     """
     return (f.algorithm, f.asset_type, f.mode or "", f.padding or "",
-            f.key_size or 0, f.scanner, f.purpose, f.assurance)
+            f.key_size or 0, f.scanner, f.purpose, f.assurance,
+            _container_state(f), _endpoint_scope(f))
+
+
+def _container_state(f: Finding) -> str:
+    """Effective and historical image content are different assets.
+
+    A key in the final filesystem and a key deleted by a later layer used to
+    merge, and the merged row kept whichever provenance came first -- so a
+    live key could be damped as historical, or a deleted one counted as live.
+    """
+    prov = (f.extra or {}).get("container")
+    if not prov:
+        return ""
+    eff = prov.get("effective")
+    return "effective" if eff is True else ("historical" if eff is False else "unknown")
+
+
+# Network rules whose conclusion is about one endpoint. Two endpoints that
+# both resolve to "unknown" key exchange may have reached that for different
+# reasons ("declined every hybrid group" against "could not test"), and a
+# merged row can only carry one title and one detail.
+_ENDPOINT_SPECIFIC_RULES = frozenset({"net.pqgroup", "net.unreachable", "net.ciphersuite"})
+
+
+def _endpoint_scope(f: Finding) -> str:
+    if f.rule_id in _ENDPOINT_SPECIFIC_RULES and f.evidence:
+        return f"{f.rule_id}@{f.evidence[0].location}"
+    return ""
 
 
 def normalize(findings: Iterable[Finding]) -> list[Finding]:
@@ -104,6 +132,18 @@ def normalize(findings: Iterable[Finding]) -> list[Finding]:
             existing.extra["rule_ids"].append(f.rule_id)
 
     out = list(grouped.values())
+
+    # Finding ids come from a fingerprint that does not see every grouping
+    # dimension, so two distinct assets can share one. The store keys on
+    # (scan, id), and a collision would fail the save. Disambiguate
+    # deterministically from the group key; the first keeps its id.
+    seen: dict[str, int] = {}
+    for f in out:
+        if f.id in seen:
+            import hashlib
+            basis = f.id + "|" + "|".join(str(x) for x in group_key(f))
+            f.id = hashlib.sha256(basis.encode()).hexdigest()[:16]
+        seen[f.id] = 1
 
     for f in out:
         # Evidence ordered so production code is what an operator sees first.

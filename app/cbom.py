@@ -31,7 +31,7 @@ import time
 import uuid
 from typing import Any, Iterable, Optional
 
-from . import config
+from . import completeness, config
 from .knowledge import algorithms as K
 from .knowledge import purposes as P
 from .models import (
@@ -725,6 +725,10 @@ def _metadata_properties(result: ScanResult, findings: list[Finding]
         # this document could be, so completeness is a first-class field.
         {"name": "scan:complete",
          "value": "true" if stats.get("complete", True) else "false"},
+        # COMPLETE / PARTIAL / FAILED, defined in app/completeness.py.
+        # COMPLETE covers the declared scope only.
+        {"name": "scan:completeness",
+         "value": completeness.state_of(stats)},
     ]
     for reason in (stats.get("incomplete_reasons") or [])[:10]:
         props.append({"name": "scan:incompleteReason", "value": str(reason)[:400]})
