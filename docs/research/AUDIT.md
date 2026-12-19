@@ -323,20 +323,19 @@ Full source list and per-entry table: ALGORITHM_REGISTRY_SOURCES.md.
 | Entry | Before | After | Source |
 |---|---|---|---|
 | `ecdsa-p-521` classical bits | 260 | 256 | SP 800-57 Pt 1 Rev 5, Table 2 |
-| RSA-3072 / 4096, ECDSA P-256+, Ed25519, Ed448, X25519, X448, ECDH | deprecated after 2030 | not deprecated; disallowed after 2035 | NIST IR 8547 ipd, Tables 2 and 4 (112-bit-only strength deprecated 2030) |
+| RSA, ECDSA, EdDSA, (EC)DH at every size | deprecated 2030 / disallowed 2035 | **unchanged**: confirmed by the *final* IR 8547 (Oct 2026), Tables 2 and 4, which deprecates all sizes after 2030 (the 2024 draft only deprecated 112-bit) | NIST IR 8547 final |
 | `rsa-1024` disallowed | 2030 | 2014 (already disallowed for generation) | SP 800-131A Rev 2, §2 / Table 1 |
-| `dsa` disallowed | 2030 | 2023 (signature generation removed) | FIPS 186-5, §1 and App. ?? |
+| `dsa` disallowed | 2030 | 2023 (signature generation removed) | FIPS 186-5 §4 |
 | ECDSA curve OIDs | `1.2.840.10045.4.3.2` (ecdsa-with-SHA256) for every curve | the named-curve OID for each curve | RFC 5480 §2.1.1.1; SEC 2 |
 | Hash `classical_bits` | output length (SHA-256 = 256) | collision strength (SHA-256 = 128), with preimage strength recorded separately | SP 800-107 Rev 1 §4; SP 800-57 Pt 1 Rev 5 Table 3 |
 | `ssh` | Shor-broken, "classical unless configured" | `unknown`: depends on the negotiated KEX; OpenSSH defaults noted | OpenSSH 9.0 / 10.0 release notes |
 | `tls1.3` | Shor-broken | `unknown`: the version does not determine the key-exchange group | RFC 8446 §4.2.7; draft-ietf-tls-ecdhe-mlkem |
 | `x25519-ml-kem-768` standard | "IETF TLS hybrid design" | draft-ietf-tls-ecdhe-mlkem (Internet-Draft), codepoint 0x11EC | IANA TLS Supported Groups |
-| `lms` NIST level | 5 | none (SP 800-208 assigns no PQC category) | SP 800-208 |
+| `lms` NIST level | 5 | kept at 5 for n = 32; note added that /192 variants are category 3 | NIST IR 8547 final, Table 3 |
 | `hqc-128` sizes | stated as fact | flagged as submission-version dependent | NIST IR 8545 |
 
-The `dsa` row is incomplete: the appendix number in the "Source" column still
-reads "??". REGISTRY_SOURCES gives the section reference that was actually
-checked.
+Also corrected: 112-bit hashes (SHA-224, SHA-512/224, SHA3-224) disallowed
+after 2030 (IR 8547 §4.1.3); hash NIST categories from IR 8547 Table 8.
 
 ### A-19 — Hybrid TLS observation over-claimed · High · fixed
 
@@ -436,7 +435,22 @@ matching runs on them. Findings carry `binary-string-match`, not
 
 ---
 
-## Verification status
+## Verification status (interim — work stopped at a usage limit)
 
-The final numbers are in RESULTS.md. Every `fixed` item above has a named
-regression test listed in CHANGELOG.md.
+Fixed with regression tests: A-01 (`tests/test_cli_parity.py`), A-02 to A-05
+and A-07 (`tests/test_completeness.py`), A-06, A-08 to A-11, A-13 to A-15,
+A-17, A-24 (`tests/test_assessment_consistency.py`), A-18 to A-22
+(`tests/test_registry_recommend_corrections.py`). A-23, A-25 and A-26 are in
+code; A-25 and A-26 are covered by the startup/migration tests, and A-23 has
+no dedicated race test yet.
+
+Confirmed against the audited commit in a throwaway worktree: a persisted
+rescore of 5,050 findings left 5,000 rows, and the preload showed an overridden
+asset as `default`. Both pass on this branch.
+
+Suite: 664 passed at baseline → 759 passed on `research/hardening`.
+Benchmark unchanged: 116 TP / 0 FP / 0 FN.
+
+Not yet done: Phase C (Rust/Swift rules, Mach-O/PE parsing, zstd, diff scans,
+packaging), Phase D (research evaluation tooling), and the rest of the Phase F
+documents. The CI workflow has not been updated or run.

@@ -8,35 +8,51 @@ import sys
 import time
 from pathlib import Path
 
-from . import cbom, config, schema_validation
-from .engine import normalize, risk
-from .models import ScanResult, ScanTarget
-from .scanners import source
+from . import cbom, completeness, config, orchestrator, schema_validation, store
+from .container import ContainerError
+from .engine import recommend, risk
+from .fspolicy import PathRefused
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    target = ScanTarget(kind="repository", value=str(Path(args.path).resolve()),
-                        label=args.label or Path(args.path).name)
-    result = ScanResult(target=target)
+    """Run the same validated pipeline the API runs (audit A-01).
 
-    t0 = time.time()
-    findings, stats = source.scan(args.path, max_files=args.max_files)
-    result.findings = normalize.normalize(findings)
-    result.stats = stats
-    result.stats["raw_hits"] = len(findings)
-    result.finished_at = time.time()
-
-    risk.score_all(result.findings, risk.QDayModel())
-    result.findings.sort(key=lambda f: -f.risk_score)
+    The CLI used to call the source sensor alone, skipping every other sensor,
+    correlation, operator overrides, recommendations and completeness.
+    """
+    store.init()
+    try:
+        if args.image:
+            result = orchestrator.scan_image(
+                args.path, image="" if args.image == "-" else args.image, label=args.label,
+                profile=args.profile, time_budget=args.time_budget)
+        else:
+            result = orchestrator.scan_target(
+                args.path, label=args.label or Path(args.path).name,
+                endpoints=args.endpoint or None,
+                sensors=args.sensors.split(",") if args.sensors else None,
+                profile=args.profile, max_files=args.max_files,
+                time_budget=args.time_budget)
+    except (PathRefused, ContainerError, orchestrator.InvalidSensor) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    target = result.target
+    stats = result.stats
+    if args.save:
+        store.save_scan(result, risk.portfolio_summary(result.findings))
 
     summary = risk.portfolio_summary(result.findings)
 
     print(f"\n{config.PRODUCT_NAME} {config.PRODUCT_VERSION} — {target.label}")
     print("=" * 68)
-    print(f"  files scanned      {stats['files_scanned']:,}")
-    print(f"  languages          {', '.join(f'{k}:{v}' for k, v in list(stats['languages'].items())[:6])}")
+    print(f"  completeness       {completeness.state_of(stats)}")
+    for reason in (stats.get("incomplete_reasons") or [])[:10]:
+        print(f"     - {reason}")
+    print(f"  sensors run        {', '.join(stats.get('sensors_run') or [])}")
+    print(f"  files scanned      {stats.get('files_scanned', 0):,}")
+    print(f"  languages          {', '.join(f'{k}:{v}' for k, v in list((stats.get('languages') or {}).items())[:6])}")
     print(f"  scan duration      {result.duration:.2f}s")
-    print(f"  raw detector hits  {stats['raw_hits']:,}")
+    print(f"  raw detector hits  {stats.get('raw_hits', 0):,}")
     print(f"  crypto assets      {summary['total']:,}")
     print(f"  quantum vulnerable {summary['quantum_vulnerable']:,}  ({summary['vulnerable_pct']}%)")
     print(f"  by class           {summary['by_class']}")
@@ -80,18 +96,32 @@ def cmd_scan(args: argparse.Namespace) -> int:
                   f"{official['reason_unavailable']}")
         if not ok:
             return 1
-    return 0
+    # A FAILED scan has no inventory; say so in the exit status.
+    return 3 if completeness.state_of(stats) == completeness.FAILED else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cryptodrishti")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("scan", help="scan a source tree")
+    s = sub.add_parser("scan", help="scan a directory or a local image archive")
     s.add_argument("path")
+    s.add_argument("--image", default="", help="scan PATH as a container image archive; "
+                   "value selects the image in a multi-image archive")
+    s.add_argument("--sensors", default="",
+                   help=f"comma-separated subset of: {', '.join(orchestrator.DEFAULT_SENSORS)}")
+    s.add_argument("--endpoint", action="append", default=[],
+                   help="authorised TLS endpoint host:port (repeatable)")
+    s.add_argument("--profile", default=recommend.PROFILE_GENERAL,
+                   choices=list(recommend.PROFILES))
+    s.add_argument("--time-budget", type=float, default=None,
+                   help="wall-clock budget in seconds (default CD_SCAN_SECONDS)")
+    s.add_argument("--save", action="store_true",
+                   help="persist the scan to the console database")
     s.add_argument("--label", default="")
     s.add_argument("--top", type=int, default=20)
-    s.add_argument("--max-files", type=int, default=config.MAX_FILES)
+    s.add_argument("--max-files", type=int, default=0,
+                   help=f"source file limit (default {config.MAX_FILES})")
     s.add_argument("--cbom", default="", help="write a CycloneDX CBOM here")
     s.add_argument("--cbom-version", default=cbom.SPEC_VERSION,
                    choices=list(cbom.SUPPORTED_SPEC_VERSIONS),
