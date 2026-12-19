@@ -230,11 +230,12 @@ def test_source_deadline_stops_queued_work(tmp_path):
 
     assert "source_incomplete" in stats
     assert stats["files_scanned"] < n
-    # Nothing was started after the deadline...
-    assert all(s <= deadline + 0.01 for s in started), \
+    # Nothing was started after the deadline (5 ms allows for the gap between
+    # the expiry check and the timestamp below it)...
+    assert all(s <= deadline + 0.005 for s in started), \
         [round(s - deadline, 3) for s in started if s > deadline]
     # ...and returning did not wait for the other ~50 queued files
     # (sequentially that would be 60 x 0.05 / 2 = 1.5 s).
     assert elapsed < 0.6, elapsed
-    # Overrun bounded by one in-flight window.
-    assert len(started) <= stats["files_scanned"] + 2 * workers
+    # Every started file is counted; nothing ran that the stats do not show.
+    assert len(started) == stats["files_scanned"]

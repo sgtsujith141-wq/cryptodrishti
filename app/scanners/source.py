@@ -507,8 +507,9 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
     files, and the deadline is checked before every submission. Once it has
     passed nothing new starts and queued work is cancelled. Python threads
     cannot be killed safely, so files already being read run to completion:
-    the overrun is bounded by one window of in-flight files, not by the size
-    of the tree. (The earlier ``pool.map`` submitted every file up front, and
+    the overrun is bounded by the files already *started* (at most ``workers``),
+    not by the size of the tree. A file that was queued but not yet started
+    when the deadline passed is declined when it is reached. (The earlier ``pool.map`` submitted every file up front, and
     leaving the ``with`` block waited for all of them.)
 
     ``scan_one`` replaces ``scan_file`` for tests.
@@ -538,7 +539,11 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
     problems: list[str] = []
     lock = threading.Lock()
 
-    def task(p: Path) -> list[Finding]:
+    def task(p: Path) -> Optional[list[Finding]]:
+        # Cooperative cancellation: a file queued before the deadline but
+        # reached after it is declined rather than started.
+        if policy and policy.expired():
+            return None
         local: list[str] = []
         out = one(p, root, local) if scan_one is None else one(p, root)
         if local:
@@ -573,9 +578,14 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
             finished, pending = wait(pending, return_when=FIRST_COMPLETED)
             for fut in finished:
                 try:
-                    findings.extend(fut.result())
+                    got = fut.result()
                 except Exception as exc:          # one bad file never ends the scan
                     problems.append(f"scanner error: {type(exc).__name__}")
+                    got = []
+                if got is None:                   # declined at the deadline
+                    stopped_early = True
+                    continue
+                findings.extend(got)
                 done += 1
                 if on_progress and (done % 25 == 0 or done == total):
                     on_progress(done, total, "files")
