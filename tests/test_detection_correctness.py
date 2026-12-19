@@ -182,8 +182,13 @@ def test_sha3_512_is_not_reported_as_sha3_256():
     found = algorithms_in(scan_fixture("hashes", "digests.py"))
     assert "sha3-512" in found
     assert "sha3-256" in found
-    assert K.get("sha3-512").classical_bits == 512
-    assert K.get("sha3-256").classical_bits == 256
+    # classical_bits is collision strength (NIST IR 8547 Table 8): half the
+    # output. Preimage strength is the full output and is recorded separately.
+    # Either way the two functions must not share a value.
+    assert K.get("sha3-512").classical_bits == 256
+    assert K.get("sha3-256").classical_bits == 128
+    assert K.get("sha3-512").preimage_bits == 512
+    assert K.get("sha3-256").preimage_bits == 256
 
 
 def test_blake2b_and_blake2s_keep_their_own_identities():
@@ -228,7 +233,8 @@ def test_hash_identity_survives_the_whole_pipeline():
     # And the parameters travelled with them.
     by_name = {c["name"]: c for c in doc["components"]}
     sha3_512 = by_name["SHA3-512"]["cryptoProperties"]["algorithmProperties"]
-    assert sha3_512["classicalSecurityLevel"] == 512
+    # Collision strength, the NIST convention for hash security levels.
+    assert sha3_512["classicalSecurityLevel"] == 256
     assert sha3_512["cryptoFunctions"] == ["digest"]
 
 

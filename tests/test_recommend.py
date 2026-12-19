@@ -72,7 +72,9 @@ def test_firmware_signing_gets_hash_based_signatures():
 def test_constrained_signing_gets_the_smallest_signature_with_a_caveat():
     rec = recommend(make_finding("ecdsa-p-256"), PROFILE_CONSTRAINED)
     assert rec.target == "fn-dsa-512"
-    assert "draft" in rec.rationale.lower()
+    # The caveat: FIPS 206 is unpublished, so FN-DSA is not yet approved.
+    assert "fips 206 has not been published" in rec.rationale.lower()
+    assert "not yet an approved" in rec.rationale.lower()
 
 
 def test_signature_size_growth_is_quantified_not_hidden():

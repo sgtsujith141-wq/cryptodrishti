@@ -109,7 +109,12 @@ class Algorithm:
     family: str                       # "RSA", "ECDSA", "AES", "ML-KEM", ...
     primitive: str
     quantum_class: str
-    classical_bits: Optional[int] = None   # classical security strength, bits
+    # Classical security strength in bits. For hash functions this is the
+    # COLLISION strength (NIST IR 8547 Table 8, SP 800-107), which is what
+    # signatures and most integrity uses depend on; preimage strength is
+    # recorded separately below. Earlier versions stored the output length
+    # here, which overstated SHA-256 as 256-bit secure for collisions.
+    classical_bits: Optional[int] = None
     nist_level: Optional[int] = None       # NIST PQC category, 0 = broken
     oid: Optional[str] = None
     standard: Optional[str] = None         # e.g. "FIPS 203"
@@ -126,6 +131,8 @@ class Algorithm:
     # Shor-broken in its key exchange, yet plainly less urgent than a TLS 1.0
     # one, and scoring them identically would discredit the whole ranking.
     risk_adjust: float = 1.0
+    # Hash functions only: classical preimage strength, bits (IR 8547 Table 8).
+    preimage_bits: Optional[int] = None
     # What this algorithm *can* be used for. A single entry means the purpose
     # is implied by the algorithm; more than one means it is not, and a finding
     # must carry its own resolved purpose or stay unknown. RSA is the reason
@@ -157,6 +164,9 @@ def _register(alg: Algorithm) -> Algorithm:
 
 # ---- Public key: broken by Shor -----------------------------------------
 
+# Strengths from SP 800-57 Pt 1 Rev 5 Table 2 for 1024/2048/3072. 4096 is not
+# in that table; 152 is the commonly used interpolation (between 3072 -> 128
+# and 7680 -> 192) and is labelled as such in ALGORITHM_REGISTRY_SOURCES.md.
 for _bits, _sec in ((1024, 80), (2048, 112), (3072, 128), (4096, 152)):
     _register(_a(
         key=f"rsa-{_bits}",
@@ -171,14 +181,19 @@ for _bits, _sec in ((1024, 80), (2048, 112), (3072, 128), (4096, 152)):
         public_key_bytes=_bits // 8,
         signature_bytes=_bits // 8,
         deprecated_after=2030 if _bits >= 2048 else None,
-        disallowed_after=2035 if _bits >= 2048 else 2030,
+        # SP 800-131A Rev 2 Table 2: len(n) < 2048 is disallowed for signature
+        # generation (verification is legacy use). NIST IR 8547 (final,
+        # Oct 2026) Tables 2 and 4: all quantum-vulnerable public-key schemes
+        # are deprecated after 2030 and disallowed after 2035.
+        disallowed_after=2035 if _bits >= 2048 else 2014,
         # RSA signs *and* transports keys. Two purposes means the algorithm
         # name settles nothing, so a finding must resolve its own purpose from
         # the call site or stay unknown.
         purposes=(P.SIGNATURE, P.KEY_ESTABLISHMENT),
         note=(
             "Factoring an n-bit modulus is polynomial-time under Shor. "
-            "RSA-1024 is already below acceptable classical strength."
+            "RSA-1024 is already below acceptable classical strength: "
+            "disallowed for signature generation by SP 800-131A."
             if _bits == 1024 else
             "Factoring is polynomial-time under Shor. Key size gives no protection."
         ),
@@ -190,7 +205,13 @@ _register(_a(key="rsa", name="RSA (unspecified size)", family="RSA",
              purposes=(P.SIGNATURE, P.KEY_ESTABLISHMENT),
              note="Key size not resolved from the call site; assume the weakest configured default."))
 
-for _curve, _sec, _pk in (("p-256", 128, 64), ("p-384", 192, 96), ("p-521", 260, 132),
+# Curve OIDs from RFC 5480 s2.1.1.1 (P-256/384/521) and SEC 2 (secp256k1).
+# Earlier versions gave every curve 1.2.840.10045.4.3.2, which is the OID of
+# ecdsa-with-SHA256 -- a signature algorithm, and the wrong one for P-384.
+# Strength for P-521 is 256 bits (SP 800-57 Pt 1 Rev 5 Table 2), not 260.
+_CURVE_OID = {"p-256": "1.2.840.10045.3.1.7", "p-384": "1.3.132.0.34",
+              "p-521": "1.3.132.0.35", "secp256k1": "1.3.132.0.10"}
+for _curve, _sec, _pk in (("p-256", 128, 64), ("p-384", 192, 96), ("p-521", 256, 132),
                           ("secp256k1", 128, 64)):
     _register(_a(
         key=f"ecdsa-{_curve}",
@@ -200,8 +221,8 @@ for _curve, _sec, _pk in (("p-256", 128, 64), ("p-384", 192, 96), ("p-521", 260,
         quantum_class=BROKEN,
         classical_bits=_sec,
         nist_level=0,
-        oid="1.2.840.10045.4.3.2",
-        standard="FIPS 186-5",
+        oid=_CURVE_OID[_curve],
+        standard="FIPS 186-5" if _curve != "secp256k1" else "SEC 2 (not a NIST curve)",
         public_key_bytes=_pk,
         signature_bytes=_pk,
         deprecated_after=2030,
@@ -212,7 +233,7 @@ for _curve, _sec, _pk in (("p-256", 128, 64), ("p-384", 192, 96), ("p-521", 260,
 
 _register(_a(key="ecdsa", name="ECDSA (unspecified curve)", family="ECDSA",
              primitive=PRIM_SIGNATURE, quantum_class=BROKEN, nist_level=0,
-             oid="1.2.840.10045.4.3.2", standard="FIPS 186-5", purposes=(P.SIGNATURE,),
+             oid="1.2.840.10045.2.1", standard="FIPS 186-5", purposes=(P.SIGNATURE,),
              note="Curve not resolved from the call site."))
 
 _register(_a(key="ecdh", name="ECDH", family="ECDH", primitive=PRIM_KEY_AGREE,
@@ -230,8 +251,10 @@ _register(_a(key="dh", name="Diffie-Hellman", family="DH", primitive=PRIM_KEY_AG
 _register(_a(key="dsa", name="DSA", family="DSA", primitive=PRIM_SIGNATURE,
              quantum_class=BROKEN, classical_bits=112, nist_level=0,
              oid="1.2.840.10040.4.1", standard="FIPS 186-4",
-             disallowed_after=2030, purposes=(P.SIGNATURE,),
-             note="Already withdrawn for new signatures in FIPS 186-5. Broken by Shor."))
+             disallowed_after=2023, purposes=(P.SIGNATURE,),
+             note="FIPS 186-5 (Feb 2023) s4 no longer approves DSA for signature "
+                  "generation; verifying signatures made before then is still "
+                  "permitted. Broken by Shor."))
 
 _register(_a(key="ed25519", name="Ed25519", family="EdDSA", primitive=PRIM_SIGNATURE,
              quantum_class=BROKEN, classical_bits=128, nist_level=0,
@@ -298,42 +321,45 @@ _register(_a(key="md5", name="MD5", family="MD5", primitive=PRIM_HASH,
 
 _register(_a(key="sha1", name="SHA-1", family="SHA-1", primitive=PRIM_HASH,
              quantum_class=WEAKENED, classical_bits=0, nist_level=0,
-             purposes=(P.HASHING,), oid="1.3.14.3.2.26", disallowed_after=2030,
-             note="Practical collisions demonstrated (SHAttered, 2017). Disallowed by NIST after 2030."))
+             preimage_bits=160, purposes=(P.HASHING,), oid="1.3.14.3.2.26", disallowed_after=2030,
+             note="Practical collisions demonstrated (SHAttered, 2017). Deprecated by NIST "
+                  "for all remaining applications and disallowed in FIPS-validated modules "
+                  "after 2030 (IR 8547 Table 8 note 4). Collision resistance is gone; HMAC "
+                  "and KDF uses depend on other properties and are not broken by it."))
 
 _register(_a(key="sha224", name="SHA-224", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=WEAKENED, classical_bits=112, nist_level=1,
-             purposes=(P.HASHING,), standard="FIPS 180-4", note="Below the 128-bit floor once Grover is considered."))
+             quantum_class=WEAKENED, classical_bits=112, nist_level=0,
+             disallowed_after=2030, preimage_bits=224, purposes=(P.HASHING,), standard="FIPS 180-4", note="Below the 128-bit floor once Grover is considered."))
 
 _register(_a(key="sha256", name="SHA-256", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
-             purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.1", standard="FIPS 180-4",
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
+             preimage_bits=256, purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.1", standard="FIPS 180-4",
              note="Adequate. SHA-384 preferred where a larger margin is wanted."))
 
 _register(_a(key="sha384", name="SHA-384", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=384, nist_level=4,
-             purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.2", standard="FIPS 180-4"))
+             quantum_class=SAFE, classical_bits=192, nist_level=4,
+             preimage_bits=384, purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.2", standard="FIPS 180-4"))
 
 # The truncated SHA-512 variants are their own algorithms with their own OIDs.
 # Folding them onto SHA-224 and SHA-256 would record a different function from
 # the one the code calls, even though the output lengths match.
 _register(_a(key="sha512-224", name="SHA-512/224", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=WEAKENED, classical_bits=224, nist_level=1,
+             quantum_class=WEAKENED, classical_bits=112, nist_level=0,
              oid="2.16.840.1.101.3.4.2.5", standard="FIPS 180-4",
-             purposes=(P.HASHING,),
+             disallowed_after=2030, preimage_bits=224, purposes=(P.HASHING,),
              note="SHA-512 truncated to 224 bits. Distinct from SHA-224, which uses "
                   "the 32-bit SHA-256 core."))
 
 _register(_a(key="sha512-256", name="SHA-512/256", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
              oid="2.16.840.1.101.3.4.2.6", standard="FIPS 180-4",
-             purposes=(P.HASHING,),
+             preimage_bits=256, purposes=(P.HASHING,),
              note="SHA-512 truncated to 256 bits. Faster than SHA-256 on 64-bit "
                   "hardware and resistant to length-extension."))
 
 _register(_a(key="sha512", name="SHA-512", family="SHA-2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=512, nist_level=5,
-             purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.3", standard="FIPS 180-4"))
+             quantum_class=SAFE, classical_bits=256, nist_level=5,
+             preimage_bits=512, purposes=(P.HASHING,), oid="2.16.840.1.101.3.4.2.3", standard="FIPS 180-4"))
 
 # ---- SHA-3 and the Keccak-derived functions -----------------------------
 #
@@ -343,41 +369,41 @@ _register(_a(key="sha512", name="SHA-512", family="SHA-2", primitive=PRIM_HASH,
 # margin in exactly the direction that flatters the estate.
 
 _register(_a(key="sha3-224", name="SHA3-224", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=WEAKENED, classical_bits=224, nist_level=1,
+             quantum_class=WEAKENED, classical_bits=112, nist_level=0,
              oid="2.16.840.1.101.3.4.2.7", standard="FIPS 202",
-             purposes=(P.HASHING,),
+             disallowed_after=2030, preimage_bits=224, purposes=(P.HASHING,),
              note="224-bit output leaves 112 bits of collision resistance, below "
                   "the floor once Grover is considered."))
 
 _register(_a(key="sha3-256", name="SHA3-256", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
              oid="2.16.840.1.101.3.4.2.8", standard="FIPS 202",
-             purposes=(P.HASHING,),
+             preimage_bits=256, purposes=(P.HASHING,),
              note="Sponge construction, structurally unrelated to SHA-2. Adequate."))
 
 _register(_a(key="sha3-384", name="SHA3-384", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=384, nist_level=4,
+             quantum_class=SAFE, classical_bits=192, nist_level=4,
              oid="2.16.840.1.101.3.4.2.9", standard="FIPS 202",
-             purposes=(P.HASHING,)))
+             preimage_bits=384, purposes=(P.HASHING,)))
 
 _register(_a(key="sha3-512", name="SHA3-512", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=512, nist_level=5,
+             quantum_class=SAFE, classical_bits=256, nist_level=5,
              oid="2.16.840.1.101.3.4.2.10", standard="FIPS 202",
-             purposes=(P.HASHING,),
+             preimage_bits=512, purposes=(P.HASHING,),
              note="Largest SHA-3 output. Distinct from SHA3-256 and from SHA-512; "
                   "all three are separate algorithms."))
 
 _register(_a(key="shake128", name="SHAKE128", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=128, nist_level=1,
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
              oid="2.16.840.1.101.3.4.2.11", standard="FIPS 202",
-             purposes=(P.HASHING,),
+             preimage_bits=128, purposes=(P.HASHING,),
              note="Extendable-output function. Security is bounded by the 128-bit "
                   "capacity regardless of how many bytes are requested."))
 
 _register(_a(key="shake256", name="SHAKE256", family="SHA-3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
+             quantum_class=SAFE, classical_bits=256, nist_level=5,
              oid="2.16.840.1.101.3.4.2.12", standard="FIPS 202",
-             purposes=(P.HASHING,),
+             preimage_bits=256, purposes=(P.HASHING,),
              note="Extendable-output function; the XOF used inside ML-DSA and SLH-DSA."))
 
 # ---- BLAKE -------------------------------------------------------------
@@ -387,23 +413,23 @@ _register(_a(key="shake256", name="SHAKE256", family="SHA-3", primitive=PRIM_HAS
 # SHA-256, which is what the source scanner previously recorded them as.
 
 _register(_a(key="blake2b", name="BLAKE2b", family="BLAKE2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=512, nist_level=5,
+             quantum_class=SAFE, classical_bits=256, nist_level=5,
              oid="1.3.6.1.4.1.1722.12.2.1", standard="RFC 7693",
-             purposes=(P.HASHING,),
+             preimage_bits=512, purposes=(P.HASHING,),
              note="64-bit word design optimised for 64-bit platforms, output up to "
                   "512 bits. Not NIST-standardised, but no known weakness."))
 
 _register(_a(key="blake2s", name="BLAKE2s", family="BLAKE2", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
              oid="1.3.6.1.4.1.1722.12.2.2", standard="RFC 7693",
-             purposes=(P.HASHING,),
+             preimage_bits=256, purposes=(P.HASHING,),
              note="32-bit word design for constrained and 32-bit platforms, output "
                   "up to 256 bits. A distinct algorithm from BLAKE2b."))
 
 _register(_a(key="blake3", name="BLAKE3", family="BLAKE3", primitive=PRIM_HASH,
-             quantum_class=SAFE, classical_bits=256, nist_level=2,
+             quantum_class=SAFE, classical_bits=128, nist_level=2,
              standard="no formal standard",
-             purposes=(P.HASHING,),
+             preimage_bits=256, purposes=(P.HASHING,),
              note="Tree-structured successor to BLAKE2. Widely deployed but not "
                   "standardised by NIST; note that where FIPS validation matters."))
 
@@ -515,7 +541,9 @@ _register(_a(key="ml-kem-1024", name="ML-KEM-1024", family="ML-KEM", primitive=P
 
 _register(_a(key="ml-dsa-44", name="ML-DSA-44", family="ML-DSA", primitive=PRIM_SIGNATURE,
              quantum_class=SAFE, nist_level=2, purposes=(P.SIGNATURE,), standard="FIPS 204",
-             public_key_bytes=1312, signature_bytes=2420))
+             public_key_bytes=1312, signature_bytes=2420,
+             note="Category 2; reduced to category 1 if the RBG provides less than "
+                  "192 bits of security (NIST IR 8547 Table 3, note 2)."))
 
 _register(_a(key="ml-dsa-65", name="ML-DSA-65", family="ML-DSA", primitive=PRIM_SIGNATURE,
              quantum_class=SAFE, nist_level=3, purposes=(P.SIGNATURE,), standard="FIPS 204",
@@ -539,26 +567,36 @@ _register(_a(key="slh-dsa-128f", name="SLH-DSA-SHA2-128f", family="SLH-DSA",
 
 _register(_a(key="fn-dsa-512", name="FN-DSA-512 (Falcon)", family="FN-DSA",
              primitive=PRIM_SIGNATURE, quantum_class=SAFE, nist_level=1,
-             purposes=(P.SIGNATURE,), standard="FIPS 206 (draft)", public_key_bytes=897, signature_bytes=666,
-             note="Compact signatures, but constant-time implementation is difficult and "
-                  "the standard is still draft."))
+             purposes=(P.SIGNATURE,), standard="FIPS 206 (pending; not yet published)",
+             public_key_bytes=897, signature_bytes=666,
+             note="Compact signatures (666 bytes is the Falcon-512 maximum), but "
+                  "constant-time implementation is difficult and FIPS 206 had not "
+                  "been published when this registry was last checked (Dec 2026). "
+                  "Not an approved algorithm until it is."))
 
 _register(_a(key="hqc-128", name="HQC-128", family="HQC", primitive=PRIM_KEM,
-             quantum_class=SAFE, nist_level=1, purposes=(P.KEY_ESTABLISHMENT,), standard="NIST selection, Mar 2025",
+             quantum_class=SAFE, nist_level=1, purposes=(P.KEY_ESTABLISHMENT,),
+             standard="NIST IR 8545 selection, Mar 2025 (standard pending)",
              public_key_bytes=2249, ciphertext_bytes=4497,
-             note="Code-based KEM. Selected as a structural backup to ML-KEM so a future "
-                  "lattice break does not compromise the whole portfolio."))
+             note="Code-based KEM selected as a structural backup to ML-KEM. Not yet "
+                  "an approved standard (IR 8547 s4.1.2). Sizes are from the HQC "
+                  "submission and may change in the published standard."))
 
 _register(_a(key="x25519-ml-kem-768", name="X25519MLKEM768", family="Hybrid",
              primitive=PRIM_KEM, quantum_class=HYBRID, nist_level=3,
-             purposes=(P.KEY_ESTABLISHMENT,), standard="IETF TLS hybrid design", public_key_bytes=1216, ciphertext_bytes=1120,
-             note="Classical X25519 concatenated with ML-KEM-768. Secure if either "
-                  "component holds. Shipping in mainstream browsers and OpenSSL 3.5+."))
+             purposes=(P.KEY_ESTABLISHMENT,), standard="RFC 10024 (TLS group 0x11EC)",
+             public_key_bytes=1216, ciphertext_bytes=1120,
+             note="ML-KEM-768 and X25519 shares concatenated (ML-KEM first, despite the "
+                  "name). Client share 1,216 bytes, server share 1,120 (RFC 10024). "
+                  "Secure if either component holds. NIST IR 8547 does not apply the "
+                  "2035 disallowance to hybrids with an approved PQC component."))
 
 _register(_a(key="lms", name="LMS", family="LMS", primitive=PRIM_SIGNATURE,
              quantum_class=SAFE, nist_level=5, purposes=(P.SIGNATURE,), standard="RFC 8554 / SP 800-208",
-             note="Stateful hash-based signature. Approved for firmware signing only where "
-                  "signature state can be guaranteed never to be reused."))
+             note="Stateful hash-based signature. Category 5 with SHA-256 or SHAKE256 "
+                  "(n = 32), category 3 with the /192 variants (IR 8547 Table 3); the "
+                  "registry records the n = 32 case. Approved only where signature "
+                  "state can be guaranteed never to be reused."))
 
 # ---- Protocols -----------------------------------------------------------
 
@@ -576,17 +614,23 @@ _register(_a(key="tls1.2", name="TLS 1.2", family="TLS", primitive=PRIM_AE,
                   "No standardised hybrid PQC key exchange for TLS 1.2."))
 
 _register(_a(key="tls1.3", name="TLS 1.3", family="TLS", primitive=PRIM_AE,
-             quantum_class=BROKEN, nist_level=0, purposes=(P.TRANSPORT,), risk_adjust=0.45,
-             note="Sound protocol design, but classical key exchange by default. "
-                  "Supports hybrid PQC groups -- check the negotiated group, not the version."))
+             quantum_class=UNKNOWN, nist_level=None, purposes=(P.TRANSPORT,), risk_adjust=0.45,
+             note="The version does not determine quantum exposure: TLS 1.3 negotiates "
+                  "its key-exchange group separately (RFC 8446 s4.2.7) and can use the "
+                  "hybrid groups of RFC 10024. Classified unknown until the group is "
+                  "observed; never treated as safe."))
 
 _register(_a(key="ssh", name="SSH", family="SSH", primitive=PRIM_AE,
-             quantum_class=BROKEN, nist_level=0, purposes=(P.TRANSPORT,), risk_adjust=0.75,
-             note="Classical key exchange unless a PQC KEX method is explicitly configured."))
+             quantum_class=UNKNOWN, nist_level=None, purposes=(P.TRANSPORT,), risk_adjust=0.75,
+             note="Exposure depends on the negotiated key exchange. OpenSSH 9.0 made the "
+                  "hybrid sntrup761x25519-sha512 the default and OpenSSH 10.0 made "
+                  "mlkem768x25519-sha256 the default; older servers and other "
+                  "implementations are typically classical. Classified unknown until "
+                  "the KEX is known; never treated as safe."))
 
 _register(_a(key="ikev2", name="IKEv2", family="IPsec", primitive=PRIM_AE,
              quantum_class=BROKEN, nist_level=0,
-             purposes=(P.TRANSPORT,), note="Classical DH groups unless RFC 8784 pre-shared keys or a PQC KEM are used."))
+             purposes=(P.TRANSPORT,), note="Classical DH groups unless RFC 8784 post-quantum pre-shared keys or RFC 9370 additional key exchanges with a PQC KEM are used."))
 
 # ---- Weak randomness -----------------------------------------------------
 

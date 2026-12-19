@@ -99,10 +99,51 @@ LIBRARY_SUPPORT = {
     "ml-kem": "OpenSSL 3.5+, BoringSSL, liboqs/oqs-provider, BouncyCastle 1.79+, Go 1.24+",
     "ml-dsa": "OpenSSL 3.5+, liboqs/oqs-provider, BouncyCastle 1.79+",
     "slh-dsa": "OpenSSL 3.5+, liboqs, BouncyCastle 1.79+",
-    "fn-dsa": "liboqs only; FIPS 206 still draft",
+    "fn-dsa": "liboqs and some research libraries; FIPS 206 not yet published",
     "hybrid": "OpenSSL 3.5+, Chrome, Firefox, Cloudflare, AWS-LC",
     "aes": "Universal",
 }
+
+
+def _unfinalised(standard: Optional[str]) -> bool:
+    """True when a standard is a draft, pending or unpublished."""
+    low = (standard or "").lower()
+    return any(w in low for w in ("draft", "pending", "not yet published"))
+
+
+def _kem_delta(from_key: str, to_key: str) -> tuple[Optional[int], str]:
+    """Bytes on the wire for one key establishment, classical versus target.
+
+    Counted as public key plus ciphertext. For RSA key transport the
+    ciphertext is one modulus; for (EC)DH the "ciphertext" is the ephemeral
+    public share, the same size as the public key. Returns (delta, basis).
+    An earlier version compared public keys only, and always against
+    ML-KEM-768 whichever target it had actually chosen.
+    """
+    a, b = K.get(from_key), K.get(to_key)
+    if not (a.public_key_bytes and b.public_key_bytes and b.ciphertext_bytes):
+        return None, ""
+    classical = 2 * a.public_key_bytes
+    target = b.public_key_bytes + b.ciphertext_bytes
+    basis = (f"public key + ciphertext: {a.name} ~{classical:,} bytes "
+             f"({a.public_key_bytes:,} x 2), {b.name} {target:,} bytes "
+             f"({b.public_key_bytes:,} + {b.ciphertext_bytes:,})")
+    return target - classical, basis
+
+
+def _is_tls_context(f: Finding) -> bool:
+    """Whether this finding is a TLS configuration or a live TLS observation.
+
+    Only there is "enable the hybrid group" an implementable action. A key
+    transport call in application code is not fixed by a TLS setting.
+    """
+    scanner = (f.scanner or "").split("/")[-1]
+    if scanner == "network":
+        return True
+    if scanner == "config":
+        rule = (f.rule_id or "").lower()
+        return any(t in rule for t in ("tls", "ssl", "cipher", "curve", "group", "cfg."))
+    return False
 
 
 def _sig_delta(from_key: str, to_key: str) -> Optional[int]:
@@ -244,7 +285,7 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
     if purpose in (P.KEY_ESTABLISHMENT,) or (
             purpose == P.ENCRYPTION and alg.primitive in (K.PRIM_PKE, K.PRIM_KEM,
                                                           K.PRIM_KEY_AGREE)):
-        return finish(_recommend_key_establishment(alg, profile))
+        return finish(_recommend_key_establishment(alg, profile, f))
 
     # ---- Symmetric encryption --------------------------------------------
     if purpose == P.ENCRYPTION and alg.primitive in (K.PRIM_BLOCK_CIPHER,
@@ -252,13 +293,13 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
         return finish(_recommend_symmetric(alg))
 
     if purpose == P.HASHING:
-        return finish(_recommend_hash(alg, profile))
+        return finish(_recommend_hash(alg, profile, purpose))
 
     if purpose == P.RANDOMNESS:
         return finish(_recommend_rng())
 
     if purpose == P.TRANSPORT:
-        return finish(_recommend_protocol())
+        return finish(_recommend_protocol(alg))
 
     # ---- Fall back to the primitive --------------------------------------
     #
@@ -266,17 +307,17 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
     # the primitive is a safe guide rather than a guess -- ECDH does key
     # agreement whatever the call site looks like.
     if alg.primitive in (K.PRIM_KEY_AGREE, K.PRIM_PKE, K.PRIM_KEM):
-        return finish(_recommend_key_establishment(alg, profile))
+        return finish(_recommend_key_establishment(alg, profile, f))
     if alg.primitive == K.PRIM_SIGNATURE:
         return finish(_recommend_signature(alg, profile))
     if alg.primitive in (K.PRIM_BLOCK_CIPHER, K.PRIM_STREAM_CIPHER):
         return finish(_recommend_symmetric(alg))
     if alg.primitive == K.PRIM_HASH:
-        return finish(_recommend_hash(alg, profile))
+        return finish(_recommend_hash(alg, profile, purpose))
     if alg.key == "weak-rng":
         return finish(_recommend_rng())
     if alg.family in ("TLS", "SSH", "IPsec"):
-        return finish(_recommend_protocol())
+        return finish(_recommend_protocol(alg))
 
     # ---- Algorithm itself unresolved -------------------------------------
     return finish(Recommendation(
@@ -296,40 +337,67 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
 # resolved purpose. None of them re-derives it.
 # --------------------------------------------------------------------------
 
-def _recommend_key_establishment(alg, profile: str) -> Recommendation:
+def _recommend_key_establishment(alg, profile: str,
+                                 f: Optional[Finding] = None) -> Recommendation:
+    """Key agreement or key transport, replaced by a KEM.
 
-        if profile == PROFILE_HIGH_ASSURANCE:
-            target = "ml-kem-1024"
-            hybrid = False
-            rationale = ("Category 5 parameter set for material whose confidentiality "
-                         "must survive well past Q-Day.")
-        elif profile == PROFILE_CONSTRAINED:
-            target = "ml-kem-512"
-            hybrid = False
-            rationale = ("Smallest standardised ML-KEM parameter set. Still adds over a "
-                         "kilobyte per handshake; validate against the link budget.")
-        else:
-            target = "x25519-ml-kem-768"
-            hybrid = True
-            rationale = ("Hybrid X25519 + ML-KEM-768 is the current default for transport "
-                         "security: secure if either component holds, and already "
-                         "negotiated by mainstream browsers and OpenSSL 3.5+.")
-        delta = _sig_delta(alg.key, "ml-kem-768")
-        return Recommendation(
-            target=target, target_name=K.get(target).name,
-            rationale=rationale,
-            action=("Enable the hybrid group in the TLS configuration and prefer it in "
-                    "the group list; no application code change is required."
-                    if hybrid else
-                    f"Replace the key establishment call with {K.get(target).name}."),
-            hybrid=hybrid,
-            size_delta_bytes=delta,
-            size_note=_size_note(delta, profile),
-            agility_note=("Route key establishment through a provider interface so the "
-                          "next transition is a configuration change, not a code change."),
-            library_support=LIBRARY_SUPPORT["hybrid" if hybrid else "ml-kem"],
-            effort="low" if hybrid else "medium",
-        )
+    Two different jobs share this branch. In a TLS configuration or on the
+    wire, the fix is to enable a hybrid group -- a configuration change. In
+    application code that wraps a key to a recipient (RSA-OAEP, ECIES-style
+    ECDH), the fix is a KEM-DEM construction: encapsulate to the recipient's
+    KEM public key, derive the content key with a KDF, encrypt with an AEAD.
+    ML-KEM is not a drop-in public-key *encryption* scheme, so "swap RSA for
+    ML-KEM" is not an implementable instruction on its own.
+    """
+    tls = f is None or _is_tls_context(f)
+    if profile == PROFILE_HIGH_ASSURANCE:
+        target, hybrid = "ml-kem-1024", False
+        rationale = ("Category 5 parameter set for material whose confidentiality "
+                     "must survive well past Q-Day.")
+    elif profile == PROFILE_CONSTRAINED:
+        target, hybrid = "ml-kem-512", False
+        rationale = ("Smallest standardised ML-KEM parameter set. Still adds over a "
+                     "kilobyte per exchange; validate against the link budget.")
+    else:
+        target, hybrid = "x25519-ml-kem-768", True
+        rationale = ("Hybrid X25519 + ML-KEM-768: secure if either component holds. "
+                     "NIST recommends ML-KEM-768 as the default parameter set "
+                     "(IR 8547 s4.1.2), and the hybrid is the standardised TLS 1.3 "
+                     "group (RFC 10024).")
+
+    delta, basis = _kem_delta(alg.key, target)
+    size_note = _size_note(delta, profile)
+    if basis:
+        size_note = f"{size_note} Basis: {basis}.".strip()
+
+    if tls:
+        action = ("Enable the hybrid group in the TLS configuration and prefer it in "
+                  "the group list; no application code change is required."
+                  if hybrid else
+                  f"Configure {K.get(target).name} for key establishment and prefer it.")
+        effort = "low" if hybrid else "medium"
+    else:
+        action = (f"Replace the {alg.name} key {'transport' if alg.primitive == K.PRIM_PKE else 'agreement'} "
+                  f"in application code with a KEM-based construction: encapsulate "
+                  f"to the recipient's {K.get(target).name} public key, derive the "
+                  f"content key with a KDF, and encrypt with an AEAD. HPKE (RFC 9180) "
+                  f"is the standard framing; check the current status of its "
+                  f"post-quantum ciphersuites before relying on one. Every recipient "
+                  f"needs a new KEM key pair.")
+        effort = "medium"
+
+    return Recommendation(
+        target=target, target_name=K.get(target).name,
+        rationale=rationale,
+        action=action,
+        hybrid=hybrid,
+        size_delta_bytes=delta,
+        size_note=size_note,
+        agility_note=("Route key establishment through a provider interface so the "
+                      "next transition is a configuration change, not a code change."),
+        library_support=LIBRARY_SUPPORT["hybrid" if hybrid else "ml-kem"],
+        effort=effort,
+    )
 
 
 def _recommend_signature(alg, profile: str) -> Recommendation:
@@ -343,8 +411,9 @@ def _recommend_signature(alg, profile: str) -> Recommendation:
     elif profile == PROFILE_CONSTRAINED:
         target = "fn-dsa-512"
         rationale = ("Falcon has the smallest post-quantum signatures, but constant-time "
-                     "implementation is difficult and FIPS 206 is still draft. Adopt "
-                     "only where signature size genuinely dominates.")
+                     "implementation is difficult and FIPS 206 has not been published, "
+                     "so it is not yet an approved algorithm. Adopt only where "
+                     "signature size genuinely dominates, and plan for re-migration.")
         effort = "high"
     elif profile == PROFILE_HIGH_ASSURANCE:
         target = "ml-dsa-87"
@@ -393,18 +462,56 @@ def _recommend_symmetric(alg) -> Recommendation:
     )
 
 
-def _recommend_hash(alg, profile: str) -> Recommendation:
+def _recommend_hash(alg, profile: str, purpose: str = P.HASHING) -> Recommendation:
+    """A hash replacement whose rationale matches how the hash is used.
+
+    Hash security properties are not one thing. A signature or a content
+    digest needs collision resistance, which MD5 and SHA-1 no longer have.
+    HMAC and HMAC-based KDFs rest on the hash's pseudorandomness, which a
+    collision attack does not break: SP 800-131A Rev 2 still permits HMAC
+    with any approved hash. Telling an operator that HMAC-SHA-1 is
+    "collision-broken" is wrong in a way they can check.
+    """
     target = "sha384" if profile in (PROFILE_HIGH_ASSURANCE, PROFILE_LONG_LIVED) else "sha256"
-    broken = alg.key in ("md2", "md4", "md5", "sha1")
+    keyed = purpose in (P.AUTHENTICATION, P.KEY_DERIVATION)
+    if alg.key == "sha1" and keyed:
+        rationale = ("Used in HMAC or a KDF, where collision resistance is not what "
+                     "security rests on, so the SHA-1 collision attacks do not break "
+                     "this use and SP 800-131A Rev 2 still permits it. SHA-1 is "
+                     "nevertheless deprecated for all applications and disallowed in "
+                     "FIPS-validated modules after 2030 (NIST IR 8547).")
+        effort, conf = "low", 0.9
+        action = f"Move the HMAC or KDF to {K.get(target).name} before 2030."
+    elif alg.key in ("md2", "md4", "md5") and keyed:
+        rationale = (f"{alg.name} is not an approved hash function, so a MAC or KDF "
+                     f"built on it is not approved either. No practical break of "
+                     f"HMAC-{alg.name} is claimed here; the issue is that it cannot "
+                     f"be validated and has no margin.")
+        effort, conf = "low", 0.9
+        action = f"Replace with HMAC-{K.get(target).name} or an approved KDF."
+    elif alg.key in ("md2", "md4", "md5", "sha1"):
+        rationale = ("Collision resistance is broken classically, so it is "
+                     "unacceptable wherever collisions matter: signatures, "
+                     "certificates, content addressing and integrity digests.")
+        effort, conf = "medium", 0.95
+        action = f"Replace with {K.get(target).name}."
+    elif alg.classical_bits is not None and alg.classical_bits <= 112:
+        rationale = (f"{alg.name} provides {alg.classical_bits}-bit collision "
+                     f"strength. NIST disallows its 112-bit symmetric standards "
+                     f"after 2030 (IR 8547 s4.1.3).")
+        effort, conf = "low", 0.95
+        action = f"Replace with {K.get(target).name}."
+    else:
+        rationale = "Below the margin wanted once quantum search is considered."
+        effort, conf = "low", 0.9
+        action = f"Replace with {K.get(target).name}."
     return Recommendation(
         target=target, target_name=K.get(target).name,
-        rationale=("Collision-broken classically; unacceptable for signatures or "
-                   "integrity." if broken else
-                   "Below the 128-bit post-Grover floor."),
-        action=f"Replace with {K.get(target).name}.",
-        size_delta_bytes=0, size_note="No size penalty.",
+        rationale=rationale, action=action,
+        size_delta_bytes=None,
+        size_note="Digest length changes; check any fixed-width storage of digests.",
         library_support=LIBRARY_SUPPORT["aes"],
-        effort="medium" if broken else "low", confidence=0.95,
+        effort=effort, confidence=conf,
     )
 
 
@@ -419,12 +526,36 @@ def _recommend_rng() -> Recommendation:
     )
 
 
-def _recommend_protocol() -> Recommendation:
+def _recommend_protocol(alg=None) -> Recommendation:
+    family = getattr(alg, "family", "TLS")
+    if family == "SSH":
+        return Recommendation(
+            target="", target_name="Hybrid post-quantum SSH key exchange",
+            rationale=("SSH exposure is set by the negotiated key exchange, not by the "
+                       "protocol name. OpenSSH 9.0 defaults to sntrup761x25519-sha512 "
+                       "and OpenSSH 10.0 to mlkem768x25519-sha256; older servers and "
+                       "other implementations are typically classical."),
+            action=("Confirm the server and client versions and set KexAlgorithms to "
+                    "prefer mlkem768x25519-sha256 (OpenSSH 9.9+) or "
+                    "sntrup761x25519-sha512. Host and user keys are signatures and "
+                    "are a separate migration."),
+            hybrid=True, effort="low", confidence=0.8,
+        )
+    if family == "IPsec":
+        return Recommendation(
+            target="", target_name="IKEv2 with additional post-quantum key exchange",
+            rationale=("IKEv2 negotiates classical Diffie-Hellman groups unless "
+                       "post-quantum pre-shared keys (RFC 8784) or additional key "
+                       "exchanges (RFC 9370) with a post-quantum KEM are used."),
+            action=("Check the IKE implementation for RFC 9370 support with ML-KEM, "
+                    "or deploy RFC 8784 PPKs as an interim measure."),
+            hybrid=True, effort="medium", confidence=0.75,
+        )
     return Recommendation(
         target="x25519-ml-kem-768", target_name="Hybrid PQC key exchange",
         rationale=("The protocol version is not the issue -- the negotiated key "
                    "exchange group is. TLS 1.3 with a classical group is still "
-                   "Shor-broken."),
+                   "Shor-broken; with an RFC 10024 hybrid group it is not."),
         action=("Enable hybrid PQC groups and prefer them in the group list; disable "
                 "TLS versions below 1.2."),
         hybrid=True,
@@ -539,11 +670,11 @@ def _compatibility(alg, target_key: str, f: Finding) -> list[str]:
             out.append(
                 f"Public keys grow from {alg.public_key_bytes:,} to "
                 f"{target.public_key_bytes:,} bytes.")
-    if target.standard and "draft" in target.standard.lower():
+    if _unfinalised(target.standard):
         out.append(
-            f"{target.name} rests on {target.standard}. A draft standard can "
-            f"still change; adopting it now means accepting a possible "
-            f"re-migration.")
+            f"{target.name} rests on {target.standard}. An unpublished or draft "
+            f"standard can still change; adopting it now means accepting a "
+            f"possible re-migration.")
     if f.asset_type == "certificate":
         out.append(
             "Certificates must be re-issued, not reconfigured, and every "
@@ -622,7 +753,7 @@ def _apply_constraints(rec: Recommendation, constraints: list[str]) -> None:
                 f"against the MTU; this may need a hardware refresh rather "
                 f"than an algorithm swap.")
     if "fips-required" in constraints and target:
-        if target.standard and "draft" in target.standard.lower():
+        if _unfinalised(target.standard):
             rec.constraint_warnings.append(
                 f"You require FIPS validation, but {target.name} rests on "
                 f"{target.standard}. Choose a finalised standard instead.")
