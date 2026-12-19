@@ -139,23 +139,26 @@ def _check_number(name: str, value: Any) -> float:
 
 _LINE_SUFFIX = re.compile(r":\d+$")
 
+# Version of the identity below. Stored with every override saved from now on
+# (app/store.py, schema v2) so a future change can migrate rather than orphan.
+ASSET_KEY_VERSION = 2
 
-def asset_key(finding) -> str:
-    """A stable identity for an asset across rescans of the same estate.
 
-    Included: algorithm, asset type, cryptographic purpose, the sensor that
-    found it, and the primary location with any line number stripped.
+def _container_state(finding) -> str:
+    prov = (getattr(finding, "extra", None) or {}).get("container")
+    if not prov:
+        return ""
+    eff = prov.get("effective")
+    return "effective" if eff is True else ("historical" if eff is False else "unknown")
 
-    Excluded: line numbers, rule ids, evidence counts, risk scores.
 
-    **What survives a rescan.** Edits elsewhere in the file, added or removed
-    call sites, a changed Q-Day, a re-run with different sensors selected.
+def legacy_asset_key(finding) -> str:
+    """Version 1 identity: algorithm, asset type, purpose, scanner, location.
 
-    **What does not.** Moving or renaming the file, changing the algorithm at
-    that site, or resolving a previously unknown purpose. Each of those makes
-    it a genuinely different asset with a different migration, and silently
-    carrying a hand-set twenty-five-year lifetime across such a change would
-    be worse than losing it.
+    Kept only to find overrides saved before version 2. It collides for two
+    rows that differ only in key size, mode, padding or container state (for
+    example AES-128-CBC and AES-256-GCM at the same location), which is why it
+    was replaced.
     """
     location = _LINE_SUFFIX.sub("", finding.primary_location or "")
     basis = "|".join((
@@ -166,6 +169,117 @@ def asset_key(finding) -> str:
         location,
     ))
     return hashlib.sha256(basis.encode()).hexdigest()[:20]
+
+
+def asset_key(finding) -> str:
+    """A stable identity for an asset across rescans of the same estate.
+
+    Included: algorithm, asset type, cryptographic purpose, the sensor that
+    found it, the primary location with any line number stripped, and -- from
+    version 2 -- key size, mode, padding and container effective state, so two
+    inventory rows never share an override.
+
+    Excluded: line numbers, rule ids, evidence counts, risk scores.
+
+    **What survives a rescan.** Edits that move the call site within its file,
+    a changed Q-Day, a re-run with different sensors selected, and added or
+    removed call sites *as long as the primary location stays the same*.
+
+    **What does not.** Moving or renaming the file; changing the algorithm or
+    its parameters at that site; resolving a previously unknown purpose; and a
+    new call site in a file that sorts ahead of the current primary location
+    (production before vendored before test, then by path), because that file
+    becomes the primary location. The last is a known limitation, recorded in
+    docs/research/LIMITATIONS.md: a location-free key would merge unrelated
+    assets, which is worse than losing an override visibly.
+    """
+    location = _LINE_SUFFIX.sub("", finding.primary_location or "")
+    basis = "|".join((
+        "v2",
+        finding.algorithm or "",
+        finding.asset_type or "",
+        getattr(finding, "purpose", "") or "",
+        finding.scanner or "",
+        location,
+        str(getattr(finding, "key_size", None) or ""),
+        getattr(finding, "mode", None) or "",
+        getattr(finding, "padding", None) or "",
+        _container_state(finding),
+    ))
+    return hashlib.sha256(basis.encode()).hexdigest()[:20]
+
+
+def match_overrides(findings, overrides: dict) -> dict[int, tuple[str, "AssetOverride"]]:
+    """Which saved override applies to each finding, by position.
+
+    A version-2 key matches directly. Failing that, a version-1 (legacy) key
+    is used only when exactly one finding in this set carries it, so an
+    override saved before the identity change is never fanned out across
+    several assets it was not set for. Returns ``{index: (key, override)}``.
+    """
+    if not overrides:
+        return {}
+    findings = list(findings)
+    legacy_count: dict[str, int] = {}
+    legacy_keys = []
+    for f in findings:
+        k = legacy_asset_key(f)
+        legacy_keys.append(k)
+        legacy_count[k] = legacy_count.get(k, 0) + 1
+    out: dict[int, tuple[str, AssetOverride]] = {}
+    for i, f in enumerate(findings):
+        k2 = asset_key(f)
+        if k2 in overrides:
+            out[i] = (k2, overrides[k2])
+            continue
+        k1 = legacy_keys[i]
+        if k1 in overrides and legacy_count[k1] == 1:
+            out[i] = (k1, overrides[k1])
+    return out
+
+
+def rescore(findings: list, qday, overrides: Optional[dict] = None,
+            profile: Optional[str] = None,
+            sensitivity: Optional[str] = None) -> int:
+    """Score and recommend every finding under one scenario, in place.
+
+    The single path every rescoring caller uses -- a scan, a Q-Day change, the
+    console's first paint, a persisted assessment -- so the score, its factors,
+    the Mosca record and the recommendation's exposure explanation always
+    describe the same scenario. Before this existed, three of those callers
+    rescored without recomputing the recommendation, and one of them without
+    the operator's overrides.
+
+    ``sensitivity``, if given, is the estate-wide default applied to every
+    asset whose operator has not set one. Returns the number of findings an
+    override was applied to, and sorts ``findings`` by descending risk.
+    """
+    from .engine import recommend as R
+    from .engine import risk
+    from .engine.normalize import criticality_for
+
+    overrides = overrides or {}
+    profile = profile or R.PROFILE_GENERAL
+    matched = match_overrides(findings, overrides)
+    applied = 0
+    for i, f in enumerate(findings):
+        key, override = matched.get(i, ("", None))
+        if sensitivity and not (override and override.sensitivity):
+            f.sensitivity = sensitivity
+        f.extra["asset_key"] = asset_key(f)
+        if key:
+            f.extra["override_key"] = key
+            applied += 1
+        else:
+            f.extra.pop("override_key", None)
+        risk.score_finding(f, qday, criticality=criticality_for(f),
+                           override=override)
+        rec = R.recommend(f, profile)
+        if rec:
+            rec = R.enrich(f, rec, getattr(override, "constraints", None))
+        f.recommendation = rec.to_dict() if rec else None
+    findings.sort(key=lambda f: -f.risk_score)
+    return applied
 
 
 # --------------------------------------------------------------------------

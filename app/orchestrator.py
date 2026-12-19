@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from . import assessment as A
-from . import config, fspolicy
+from . import completeness, config, fspolicy
 from .container import ArchiveLimits, ContainerError
 from .engine import correlate, normalize, recommend, risk
 from .fspolicy import FsPolicy, PathRefused
@@ -38,6 +38,38 @@ DEFAULT_SENSORS = list(SENSORS)
 
 # Sensors that can report their own inner progress.
 _SUB_PROGRESS = {"source", "binary"}
+
+
+class InvalidSensor(ValueError):
+    """A requested sensor name is not one this tool has. Operator-facing."""
+
+
+def validate_sensors(sensors: Optional[Iterable[str]]) -> list[str]:
+    """Return the requested sensors, or raise naming every unknown one.
+
+    Unknown names used to be dropped silently, so a typo ran nothing and
+    produced a complete-looking empty scan.
+    """
+    if sensors is None:
+        return list(DEFAULT_SENSORS)
+    chosen = [s.strip() for s in sensors if s and s.strip()]
+    bad = [s for s in chosen if s not in SENSORS]
+    if bad:
+        raise InvalidSensor(
+            f"unknown sensor(s): {', '.join(bad)}. "
+            f"Valid: {', '.join(DEFAULT_SENSORS)}")
+    if not chosen:
+        raise InvalidSensor("no sensors selected")
+    return list(dict.fromkeys(chosen))
+
+
+def _merge_stats(stats: dict[str, Any], sstats: dict[str, Any]) -> None:
+    """Fold one sensor's stats in without overwriting the shared blocks."""
+    for key, value in sstats.items():
+        if key in ("coverage", "sensors_unavailable") and isinstance(value, dict):
+            stats.setdefault(key, {}).update(value)
+        else:
+            stats[key] = value
 
 
 def _finish(raw: list[Finding], result: ScanResult, stats: dict[str, Any],
@@ -68,17 +100,19 @@ def _finish(raw: list[Finding], result: ScanResult, stats: dict[str, Any],
     try:
         from . import store
         overrides = store.list_overrides()
-    except Exception:                       # a scan must not fail on this
+    except Exception as exc:                # a scan must not fail on this...
         overrides = {}
-    stats["overrides_applied"] = sum(
-        1 for f in assets if A.asset_key(f) in overrides)
-    risk.score_all(assets, qday or risk.QDayModel(), overrides=overrides)
+        # ...but it must not hide it either: reviewed inputs were not applied.
+        stats["overrides_unavailable"] = f"{type(exc).__name__}: {exc}"
+        log.exception("could not load operator overrides")
 
+    # Scoring and recommending go through the one function every rescoring
+    # path uses, so a scan, a Q-Day change and a page load cannot disagree.
     if progress:
-        progress(94, "Selecting migration targets", "")
-    recommend.recommend_all(assets, profile, overrides=overrides)
-
-    assets.sort(key=lambda f: -f.risk_score)
+        progress(90, "Scoring quantum risk and selecting migration targets", "")
+    stats["overrides_applied"] = A.rescore(
+        assets, qday or risk.QDayModel(), overrides, profile=profile)
+    stats["profile"] = profile
 
     result.findings = assets
     result.stats = stats
@@ -107,7 +141,7 @@ def scan_target(
     dangerous.
     """
     root = fspolicy.resolve_root(path)
-    chosen = [s for s in (sensors or DEFAULT_SENSORS) if s in SENSORS]
+    chosen = validate_sensors(sensors)
 
     budget = time_budget if time_budget is not None else config.SCAN_TIME_BUDGET
     fs = FsPolicy(
@@ -161,8 +195,9 @@ def scan_target(
                 kwargs["on_progress"] = sub_reporter(phase, weight)
             found, sstats = fn(root, **kwargs)
             raw.extend(found)
-            stats.update(sstats)
-            stats["sensors_run"].append(name)
+            _merge_stats(stats, sstats)
+            if name not in (stats.get("sensors_unavailable") or {}):
+                stats["sensors_run"].append(name)
         except Exception as exc:
             # The message reaches the operator; the traceback goes to the log.
             # A sensor failing is a normal condition in a real estate, but a
@@ -176,8 +211,9 @@ def scan_target(
         try:
             found, sstats = network.scan(endpoints, policy=net_policy)
             raw.extend(found)
-            stats.update(sstats)
-            stats["sensors_run"].append("network")
+            _merge_stats(stats, sstats)
+            if sstats.get("endpoints_probed"):
+                stats["sensors_run"].append("network")
         except Exception as exc:
             stats["sensor_errors"]["network"] = f"{type(exc).__name__}: {exc}"
             log.exception("network sensor failed")
@@ -187,25 +223,16 @@ def scan_target(
     result.stats["raw_hits"] = len(raw)
     result.stats["filesystem_policy"] = fs.report()
 
-    # One explicit flag the UI, the report and the CBOM can all read, rather
-    # than each of them re-deriving "was this scan complete?" differently.
-    incomplete: list[str] = []
-    if stats["sensor_errors"]:
-        incomplete.append(f"{len(stats['sensor_errors'])} sensor(s) failed")
-    if stats.get("sensors_skipped"):
-        incomplete.append(
-            f"{len(stats['sensors_skipped'])} sensor(s) skipped: time budget reached")
-    for key in ("source_incomplete", "binary_incomplete"):
-        if stats.get(key):
-            incomplete.append(stats[key])
-    if fs.report().get("incomplete"):
-        incomplete.append(fs.report()["incomplete"])
-    if stats.get("endpoints_refused"):
-        incomplete.append(
-            f"{len(stats['endpoints_refused'])} endpoint(s) refused by network policy")
-    result.stats["complete"] = not incomplete
-    if incomplete:
-        result.stats["incomplete_reasons"] = incomplete
+    # One explicit block the CLI, the UI, the report and the CBOM all read,
+    # defined in app/completeness.py, rather than each of them re-deriving
+    # "was this scan complete?" differently.
+    requested = list(chosen) + (["network"] if endpoints else [])
+    result.stats["scan_request"] = {
+        "target_kind": "directory", "sensors": list(chosen),
+        "endpoints": list(endpoints or []), "profile": profile,
+        "max_files": max_files or None, "time_budget_seconds": budget,
+    }
+    completeness.apply(result.stats, requested)
 
     result.finished_at = time.time()
     return result
@@ -280,7 +307,7 @@ def scan_image(
         found, sstats = container.scan(path, image=image, limits=limits,
                                        on_progress=layer_progress)
         raw.extend(found)
-        stats.update(sstats)
+        _merge_stats(stats, sstats)
         stats["sensors_run"].append("container")
     except ContainerError as exc:
         # An unreadable or ambiguous archive is the operator's problem to fix
@@ -301,19 +328,12 @@ def scan_image(
     result.stats["container_findings_effective"] = effective
     result.stats["container_findings_historical"] = len(assets) - effective
 
-    incomplete: list[str] = []
-    if stats["sensor_errors"]:
-        incomplete.append(f"{len(stats['sensor_errors'])} sensor(s) failed")
-    if stats.get("container_incomplete"):
-        incomplete.append(stats["container_incomplete"])
-    archive_stats = stats.get("container_archive_stats") or {}
-    if archive_stats.get("refused"):
-        total = sum(archive_stats["refused"].values())
-        incomplete.append(
-            f"{total} archive member(s) refused by the archive policy")
-    result.stats["complete"] = not incomplete
-    if incomplete:
-        result.stats["incomplete_reasons"] = incomplete
+    result.stats["raw_hits"] = len(raw)
+    result.stats["scan_request"] = {
+        "target_kind": "image", "image": image, "profile": profile,
+        "time_budget_seconds": budget,
+    }
+    completeness.apply(result.stats, ["container"])
 
     result.finished_at = time.time()
     return result

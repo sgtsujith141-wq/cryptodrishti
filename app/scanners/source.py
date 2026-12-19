@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import ast
 import os
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
+from .. import completeness as C
 from .. import config, fspolicy
 from ..fspolicy import FsPolicy
 from ..knowledge import rules_source as rs
@@ -48,13 +50,19 @@ def _is_comment(line: str) -> bool:
 
 
 def iter_source_files(root: Path, max_files: int = config.MAX_FILES,
-                      policy: Optional[FsPolicy] = None) -> Iterator[Path]:
+                      policy: Optional[FsPolicy] = None,
+                      coverage: Optional[dict] = None,
+                      state: Optional[dict] = None) -> Iterator[Path]:
     """Walk a tree, yielding files we know how to read.
 
     ``policy`` enforces the scan boundary. Without it the walk is unbounded and
     a symlinked file pointing outside the root would be read and its contents
     carried into ``evidence.snippet``; with it, such a file is skipped and
     counted so the operator sees the inventory is partial.
+
+    ``coverage`` receives a count for every supported file that is *not*
+    yielded, by reason. ``state["capped"]`` is set when ``max_files`` stopped
+    the walk while supported files may remain -- previously both were silent.
     """
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
@@ -70,14 +78,22 @@ def iter_source_files(root: Path, max_files: int = config.MAX_FILES,
             if policy and not fspolicy.readable(p, root, policy):
                 continue
             try:
-                if p.stat().st_size > config.MAX_FILE_BYTES:
-                    continue
+                size = p.stat().st_size
             except OSError:
+                C.count(coverage, "not_inspected", "could not stat file")
                 continue
+            if size > config.MAX_FILE_BYTES:
+                C.count(coverage, "not_inspected",
+                        f"larger than the {config.MAX_FILE_BYTES:,}-byte source file limit")
+                continue
+            if count >= max_files:
+                # A supported file exists beyond the cap: the cap truncated
+                # the scope rather than happening to equal it.
+                if state is not None:
+                    state["capped"] = True
+                return
             yield p
             count += 1
-            if count >= max_files:
-                return
         if policy and policy.expired():
             return
 
@@ -363,7 +379,8 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
 # --------------------------------------------------------------------------
 
 def _scan_patterns(text: str, lang: str, rel: str,
-                   skip_lines: set[int]) -> list[Finding]:
+                   skip_lines: set[int],
+                   problems: Optional[list] = None) -> list[Finding]:
     out: list[Finding] = []
     rules = rs.rules_for(lang)
     if not rules:
@@ -381,7 +398,12 @@ def _scan_patterns(text: str, lang: str, rel: str,
                 continue
             try:
                 res = rule.resolve(m)
-            except Exception:
+            except Exception as exc:
+                # A match the resolver could not interpret is a match we did
+                # not report. Recorded, so the gap is visible.
+                if problems is not None:
+                    problems.append(f"{rule.id} at {rel}:{line_no}: "
+                                    f"{type(exc).__name__}")
                 continue
             alg = res.get("algorithm") or "unknown"
 
@@ -425,7 +447,8 @@ def _scan_patterns(text: str, lang: str, rel: str,
     return out
 
 
-def analyse_text(text: str, rel: str, filename: str = "") -> list[Finding]:
+def analyse_text(text: str, rel: str, filename: str = "",
+                 problems: Optional[list] = None) -> list[Finding]:
     """Run both passes over source held in memory.
 
     Split out of ``scan_file`` so a caller that already has the bytes -- the
@@ -444,17 +467,21 @@ def analyse_text(text: str, rel: str, filename: str = "") -> list[Finding]:
         findings.extend(ast_findings)
         skip = {e.line for f in ast_findings for e in f.evidence if e.line}
 
-    findings.extend(_scan_patterns(text, lang, rel, skip))
+    findings.extend(_scan_patterns(text, lang, rel, skip, problems))
     return findings
 
 
-def scan_file(path: Path, root: Path) -> list[Finding]:
+def scan_file(path: Path, root: Path,
+              problems: Optional[list] = None) -> list[Finding]:
+    """Scan one file. A read failure is appended to ``problems`` if given."""
     lang = rs.language_for(path.name)
     if lang is None:
         return []
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+        text = fspolicy.read_text_checked(path, root)
+    except (OSError, fspolicy.PathRefused) as exc:
+        if problems is not None:
+            problems.append(f"unreadable: {type(exc).__name__}")
         return []
 
     try:
@@ -462,53 +489,111 @@ def scan_file(path: Path, root: Path) -> list[Finding]:
     except ValueError:
         rel = str(path)
 
-    return analyse_text(text, rel, path.name)
+    return analyse_text(text, rel, path.name, problems)
 
 
 def scan(root: str | Path, max_files: int = config.MAX_FILES,
          workers: int = config.SCAN_WORKERS,
          on_progress=None,
-         policy: Optional[FsPolicy] = None) -> tuple[list[Finding], dict]:
+         policy: Optional[FsPolicy] = None,
+         scan_one=None) -> tuple[list[Finding], dict]:
     """Scan a directory tree. Returns (findings, stats).
 
     `on_progress(done, total, noun)` is called as files complete. Without it a
     large tree reports nothing for a minute and is indistinguishable from a
     hang, which is the single most common thing to go wrong on stage.
+
+    **Deadline.** Work is submitted in a bounded window of ``2 x workers``
+    files, and the deadline is checked before every submission. Once it has
+    passed nothing new starts and queued work is cancelled. Python threads
+    cannot be killed safely, so files already being read run to completion:
+    the overrun is bounded by one window of in-flight files, not by the size
+    of the tree. (The earlier ``pool.map`` submitted every file up front, and
+    leaving the ``with`` block waited for all of them.)
+
+    ``scan_one`` replaces ``scan_file`` for tests.
     """
     root = Path(root).resolve()
-    files = list(iter_source_files(root, max_files, policy))
+    coverage = C.new_coverage()
+    walk_state: dict = {}
+    files = list(iter_source_files(root, max_files, policy, coverage, walk_state))
     findings: list[Finding] = []
 
+    stats: dict = {"files_scanned": 0, "files_enumerated": len(files),
+                   "languages": {}, "coverage": {"source": coverage}}
+    if walk_state.get("capped"):
+        stats["source_incomplete"] = (
+            f"source file limit reached: {max_files:,} files inspected and more "
+            f"supported files exist (raise --max-files / CD_MAX_FILES)")
     if not files:
-        return findings, {"files_scanned": 0, "languages": {}}
+        return findings, stats
 
     langs: dict[str, int] = {}
     for f in files:
         lang = rs.language_for(f.name) or "other"
         langs[lang] = langs.get(lang, 0) + 1
+    stats["languages"] = dict(sorted(langs.items(), key=lambda kv: -kv[1]))
+
+    one = scan_one or scan_file
+    problems: list[str] = []
+    lock = threading.Lock()
+
+    def task(p: Path) -> list[Finding]:
+        local: list[str] = []
+        out = one(p, root, local) if scan_one is None else one(p, root)
+        if local:
+            with lock:
+                problems.extend(local)
+        return out
 
     total = len(files)
     if on_progress:
         on_progress(0, total, "files")
-    read = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for i, result in enumerate(pool.map(lambda p: scan_file(p, root), files), 1):
-            findings.extend(result)
-            read = i
-            # Often enough to look alive, rarely enough to stay cheap.
-            if on_progress and (i % 25 == 0 or i == total):
-                on_progress(i, total, "files")
-            if policy and policy.expired():
-                # Stop consuming results rather than letting a deadline pass
-                # silently; the partial state is reported below.
+    done = 0
+    stopped_early = False
+    window = max(1, workers) * 2
+    pending = set()
+    it = iter(files)
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    try:
+        exhausted = False
+        while True:
+            while not exhausted and len(pending) < window:
+                if policy and policy.expired():
+                    stopped_early = True
+                    exhausted = True
+                    break
+                nxt = next(it, None)
+                if nxt is None:
+                    exhausted = True
+                    break
+                pending.add(pool.submit(task, nxt))
+            if not pending:
                 break
+            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                try:
+                    findings.extend(fut.result())
+                except Exception as exc:          # one bad file never ends the scan
+                    problems.append(f"scanner error: {type(exc).__name__}")
+                done += 1
+                if on_progress and (done % 25 == 0 or done == total):
+                    on_progress(done, total, "files")
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
-    stats: dict = {
-        "files_scanned": read,
-        "files_enumerated": len(files),
-        "languages": dict(sorted(langs.items(), key=lambda kv: -kv[1])),
-    }
-    if policy and read < len(files):
+    stats["files_scanned"] = done
+    if stopped_early and done < total:
         stats["source_incomplete"] = (
-            f"stopped after {read:,} of {len(files):,} files: scan deadline reached")
+            f"stopped after {done:,} of {total:,} files: scan deadline reached")
+
+    unreadable = sum(1 for p in problems if p.startswith(("unreadable", "scanner error")))
+    if unreadable:
+        C.count(coverage, "not_inspected", "file could not be read or analysed",
+                unreadable)
+    resolver = [p for p in problems if not p.startswith(("unreadable", "scanner error"))]
+    if resolver:
+        C.count(coverage, "not_inspected",
+                "rule match could not be resolved (match dropped)", len(resolver))
+        stats["source_resolver_errors"] = resolver[:20]
     return findings, stats

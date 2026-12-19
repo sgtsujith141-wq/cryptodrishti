@@ -18,6 +18,7 @@ import warnings
 from pathlib import Path
 from typing import Iterator, Optional
 
+from .. import completeness as C
 from .. import config, fspolicy
 from ..fspolicy import FsPolicy
 from ..knowledge import purposes as P
@@ -70,7 +71,9 @@ def _import_x509():
 
 
 def iter_cert_files(root: Path, max_files: int = 4000,
-                    policy: Optional[FsPolicy] = None) -> Iterator[Path]:
+                    policy: Optional[FsPolicy] = None,
+                    coverage: Optional[dict] = None,
+                    state: Optional[dict] = None) -> Iterator[Path]:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         if policy and policy.exhausted():
@@ -91,13 +94,18 @@ def iter_cert_files(root: Path, max_files: int = 4000,
                     continue
                 try:
                     if p.stat().st_size > 4_000_000:
+                        C.count(coverage, "not_inspected",
+                                "certificate or key file larger than 4,000,000 bytes")
                         continue
                 except OSError:
+                    C.count(coverage, "not_inspected", "could not stat file")
                     continue
+                if count >= max_files:
+                    if state is not None:
+                        state["capped"] = True
+                    return
                 yield p
                 count += 1
-                if count >= max_files:
-                    return
 
 
 # NIST post-quantum algorithm OIDs, under the 2.16.840.1.101.3.4 arc.
@@ -394,10 +402,12 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
     return out
 
 
-def scan_file(path: Path, root: Path, mods) -> list[Finding]:
+def scan_file(path: Path, root: Path, mods,
+              coverage: Optional[dict] = None) -> list[Finding]:
     try:
-        data = path.read_bytes()
-    except OSError:
+        data = fspolicy.open_checked(path, root)
+    except (OSError, fspolicy.PathRefused):
+        C.count(coverage, "not_inspected", "certificate or key file could not be read")
         return []
     try:
         rel = str(path.relative_to(root))
@@ -406,11 +416,21 @@ def scan_file(path: Path, root: Path, mods) -> list[Finding]:
 
     findings: list[Finding] = []
 
+    pem_blocks = 0
     for m in _PEM_CERT.finditer(data):
-        findings.extend(_parse_certificate(m.group(0), rel, mods))
+        pem_blocks += 1
+        parsed = _parse_certificate(m.group(0), rel, mods)
+        if not parsed:
+            # A certificate block we could not parse is a certificate we did
+            # not inventory. Previously this returned nothing and said nothing.
+            C.count(coverage, "not_inspected", "certificate could not be parsed")
+        findings.extend(parsed)
 
-    if not findings and path.suffix.lower() in {".der", ".cer", ".crt"}:
-        findings.extend(_parse_certificate(data, rel, mods))
+    if not findings and not pem_blocks and path.suffix.lower() in {".der", ".cer", ".crt"}:
+        parsed = _parse_certificate(data, rel, mods)
+        if not parsed:
+            C.count(coverage, "not_inspected", "certificate could not be parsed")
+        findings.extend(parsed)
 
     for m in _PEM_KEY.finditer(data):
         label = m.group(1).decode("ascii", "ignore")
@@ -435,13 +455,23 @@ def scan(root: str | Path, max_files: int = 4000,
          policy: Optional[FsPolicy] = None) -> tuple[list[Finding], dict]:
     mods = _import_x509()
     if mods is None:
+        # A requested sensor that could not run is incomplete coverage, not a
+        # footnote: the orchestrator turns this into a PARTIAL scan.
         return [], {"certificates_scanned": 0,
-                    "note": "cryptography library unavailable; certificate scanning skipped"}
+                    "sensors_unavailable": {
+                        "certificate": "the `cryptography` library is not installed"}}
 
     root = Path(root).resolve()
     findings: list[Finding] = []
     n = 0
-    for path in iter_cert_files(root, max_files, policy):
+    coverage = C.new_coverage()
+    walk: dict = {}
+    for path in iter_cert_files(root, max_files, policy, coverage, walk):
         n += 1
-        findings.extend(scan_file(path, root, mods))
-    return findings, {"certificate_files_scanned": n}
+        findings.extend(scan_file(path, root, mods, coverage))
+    stats: dict = {"certificate_files_scanned": n,
+                   "coverage": {"certificate": coverage}}
+    if walk.get("capped"):
+        stats["certificate_incomplete"] = (
+            f"certificate file limit reached ({max_files:,}); more files exist")
+    return findings, stats

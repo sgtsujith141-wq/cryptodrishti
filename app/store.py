@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 from . import config
-from .assessment import AssetOverride
+from .assessment import ASSET_KEY_VERSION, AssetOverride
 from .models import Evidence, Finding, ScanResult, ScanTarget
 
 _SCHEMA = """
@@ -61,7 +62,38 @@ CREATE TABLE IF NOT EXISTS asset_overrides (
 """
 
 
-def connect() -> sqlite3.Connection:
+# --------------------------------------------------------------------------
+# Schema versioning
+#
+# ``PRAGMA user_version`` records which migrations a database has had. Each
+# migration is additive -- a new column or table, never a drop or a rewrite --
+# so an existing database keeps every scan and every operator override. A
+# database created before versioning existed reports 0 and is treated as v1
+# once the v1 tables are confirmed present.
+# --------------------------------------------------------------------------
+
+SCHEMA_VERSION = 2
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_to_2(conn: sqlite3.Connection) -> None:
+    """Record which asset-identity version each override was saved under.
+
+    Overrides saved before v2 used the version-1 ``asset_key``; they keep
+    working through the legacy lookup in ``assessment.match_overrides``.
+    """
+    if "key_version" not in _columns(conn, "asset_overrides"):
+        conn.execute("ALTER TABLE asset_overrides "
+                     "ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1")
+
+
+_MIGRATIONS = {2: _migrate_to_2}
+
+
+def _open() -> sqlite3.Connection:
     config.ensure_dirs()
     conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -70,9 +102,37 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-def init() -> None:
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
+    """A connection that commits on success, rolls back on error, and closes.
+
+    ``with sqlite3.connect() as conn`` commits but never closes, so every
+    request used to leave a connection for the garbage collector.
+    """
+    conn = _open()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def schema_version() -> int:
+    with connect() as conn:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def init() -> int:
+    """Create missing tables and apply pending migrations. Returns the version."""
     with connect() as conn:
         conn.executescript(_SCHEMA)
+        current = conn.execute("PRAGMA user_version").fetchone()[0] or 1
+        for version in sorted(_MIGRATIONS):
+            if version > current:
+                _MIGRATIONS[version](conn)
+                current = version
+        conn.execute(f"PRAGMA user_version = {int(current)}")
+    return current
 
 
 # --------------------------------------------------------------------------
@@ -154,13 +214,41 @@ def get_scan(scan_id: str) -> Optional[dict[str, Any]]:
     return d
 
 
-def get_findings(scan_id: str, limit: int = 5000) -> list[Finding]:
+def get_findings(scan_id: str) -> list[Finding]:
+    """Every finding of a scan, highest risk first. Never truncated.
+
+    This is the path for exports, assessments and anything that writes back.
+    It used to take ``limit=5000``, and a persisted rescore then saved those
+    5,000 over the full set -- deleting the rest. Interactive views that want
+    a page use ``get_findings_page``.
+    """
     with connect() as conn:
         rows = conn.execute(
-            "SELECT payload FROM findings WHERE scan_id = ? ORDER BY risk_score DESC LIMIT ?",
-            (scan_id, limit),
+            "SELECT payload FROM findings WHERE scan_id = ? "
+            "ORDER BY risk_score DESC, id",
+            (scan_id,),
         ).fetchall()
     return [_row_to_finding(r["payload"]) for r in rows]
+
+
+def count_findings(scan_id: str) -> int:
+    with connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM findings WHERE scan_id = ?",
+                            (scan_id,)).fetchone()[0]
+
+
+def get_findings_page(scan_id: str, offset: int = 0,
+                      limit: int = 500) -> tuple[list[Finding], int]:
+    """One page of findings and the total, for interactive views only."""
+    offset = max(0, int(offset))
+    limit = max(1, int(limit))
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT payload FROM findings WHERE scan_id = ? "
+            "ORDER BY risk_score DESC, id LIMIT ? OFFSET ?",
+            (scan_id, limit, offset),
+        ).fetchall()
+    return [_row_to_finding(r["payload"]) for r in rows], count_findings(scan_id)
 
 
 def load_result(scan_id: str) -> Optional[ScanResult]:
@@ -202,12 +290,12 @@ def save_override(override: AssetOverride) -> AssetOverride:
         conn.execute(
             "INSERT OR REPLACE INTO asset_overrides "
             "(asset_key, shelf_life_years, migration_years, criticality, "
-            " sensitivity, constraints, note, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            " sensitivity, constraints, note, updated_at, key_version) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             (override.asset_key, override.shelf_life_years,
              override.migration_years, override.criticality,
              override.sensitivity, json.dumps(override.constraints),
-             override.note, override.updated_at),
+             override.note, override.updated_at, ASSET_KEY_VERSION),
         )
     return override
 

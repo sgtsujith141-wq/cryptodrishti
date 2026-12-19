@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -27,8 +28,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (
-    assessment, auth, cbom, config, container, fspolicy, netpolicy,
-    orchestrator, report, store,
+    assessment, auth, cbom, completeness, config, container, fspolicy,
+    netpolicy, orchestrator, report, store,
 )
 from .assessment import AssetOverride, InvalidOverride
 from .container import ContainerError
@@ -40,7 +41,21 @@ from .models import ScanResult, ScanTarget
 
 log = logging.getLogger(__name__)
 
-app = FastAPI(title=config.PRODUCT_NAME, version=config.PRODUCT_VERSION)
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Create directories and bring the database schema up to date.
+
+    Replaces the deprecated ``on_event("startup")`` hook. Migrations are
+    additive, so starting a new build against an old database keeps every scan
+    and every operator override.
+    """
+    config.ensure_dirs()
+    store.init()
+    yield
+
+
+app = FastAPI(title=config.PRODUCT_NAME, version=config.PRODUCT_VERSION,
+              lifespan=_lifespan)
 
 # In-flight scan progress, keyed by scan id.
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -169,6 +184,7 @@ def _run_scan(scan_id: str, req: ScanRequest) -> None:
                  tick=counter["n"] + 1,
                  findings=len(result.findings), duration=round(result.duration, 2),
                  complete=result.stats.get("complete", True),
+                 completeness=result.stats.get("completeness"),
                  warnings=_scan_warnings(result.stats))
     except (PathRefused, ContainerError) as exc:
         # A policy refusal or an unreadable archive is the operator's problem
@@ -243,6 +259,15 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
         root = fspolicy.resolve_root(req.path)
     except PathRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if req.profile not in recommend.PROFILES:
+        raise HTTPException(status_code=400,
+                            detail=f"unknown profile {req.profile!r}; valid: "
+                                   f"{', '.join(recommend.PROFILES)}")
+    if req.target_kind == "directory":
+        try:
+            orchestrator.validate_sensors(req.sensors)
+        except orchestrator.InvalidSensor as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     if req.target_kind == "image":
         try:
@@ -306,7 +331,8 @@ def list_scans() -> dict[str, Any]:
 
 def scan_payload(scan_id: str, min_score: float = 0.0, quantum_class: str = "",
                  scanner: str = "", context: str = "", q: str = "",
-                 rescore_default: bool = False) -> dict[str, Any]:
+                 rescore_default: bool = False, offset: int = 0,
+                 limit: Optional[int] = None) -> dict[str, Any]:
     """Build the console's view of a scan.
 
     A plain function rather than only a route, so the index page can inline the
@@ -323,13 +349,14 @@ def scan_payload(scan_id: str, min_score: float = 0.0, quantum_class: str = "",
         # A stored scan carries whatever Q-Day it was last scored under. The
         # console opens with the slider at the configured default, so score the
         # inlined copy to match -- otherwise the first paint contradicts the
-        # control right beside it.
-        for f in findings:
-            f.sensitivity = config.DEFAULT_SENSITIVITY
-            f.extra.pop("mosca", None)
-            f.extra.pop("factors", None)
-        risk.score_all(findings, risk.QDayModel())
-        findings.sort(key=lambda f: -f.risk_score)
+        # control right beside it. This goes through the same function as
+        # /api/qday, with the operator's overrides: an earlier version reset
+        # every asset to defaults here, so each page load showed reviewed
+        # assets with unreviewed numbers. Nothing is written.
+        assessment.rescore(
+            findings, risk.QDayModel(), store.list_overrides(),
+            profile=(meta_row.get("stats") or {}).get("profile"),
+            sensitivity=config.DEFAULT_SENSITIVITY)
 
     def keep(f) -> bool:
         if f.risk_score < min_score:
@@ -348,12 +375,25 @@ def scan_payload(scan_id: str, min_score: float = 0.0, quantum_class: str = "",
 
     filtered = [f for f in findings if keep(f)]
     stats = meta_row.get("stats") or {}
+    # Summaries always cover the whole scan. Only the findings list is paged,
+    # and the page says how much of the total it is, so a page is never
+    # mistaken for the inventory.
+    total_filtered = len(filtered)
+    if limit is not None:
+        page = filtered[max(0, offset):max(0, offset) + max(1, limit)]
+    else:
+        page = filtered[max(0, offset):]
     return {
         "scan": meta_row,
         "summary": risk.portfolio_summary(findings),
         "filtered_summary": risk.portfolio_summary(filtered),
-        "findings": [f.to_dict() for f in filtered],
-        "severity_of": {f.id: risk.severity(f.risk_score) for f in filtered},
+        "total_findings": len(findings),
+        "page": {"offset": max(0, offset), "limit": limit,
+                 "returned": len(page), "total_filtered": total_filtered},
+        "findings": [f.to_dict() for f in page],
+        "severity_of": {f.id: risk.severity(f.risk_score) for f in page},
+        "completeness": stats.get("completeness") or {
+            "state": completeness.state_of(stats)},
         # Completeness travels with every view of the scan. An inventory the
         # reader believes is complete when it is not is the worst output this
         # tool can produce, so it is never something you have to go looking for.
@@ -373,8 +413,11 @@ def get_scan(scan_id: str,
              quantum_class: str = Query(""),
              scanner: str = Query(""),
              context: str = Query(""),
-             q: str = Query("")) -> dict[str, Any]:
-    return scan_payload(scan_id, min_score, quantum_class, scanner, context, q)
+             q: str = Query(""),
+             offset: int = Query(0, ge=0),
+             limit: Optional[int] = Query(None, ge=1, le=10_000)) -> dict[str, Any]:
+    return scan_payload(scan_id, min_score, quantum_class, scanner, context, q,
+                        offset=offset, limit=limit)
 
 
 @app.post("/api/qday")
@@ -405,17 +448,17 @@ def recompute_qday(req: QDayRequest) -> dict[str, Any]:
     # whose lifetime an operator set by hand keeps theirs. Writing it onto
     # every finding first would silently destroy exactly the input the
     # operator took the trouble to supply.
-    overrides = store.list_overrides()
-    for f in result.findings:
-        if not (overrides.get(assessment.asset_key(f)) or
-                AssetOverride(asset_key="")).sensitivity:
-            f.sensitivity = req.sensitivity
+    if req.sensitivity not in config.SHELF_LIFE_BY_SENSITIVITY:
+        raise HTTPException(status_code=400,
+                            detail=f"unknown sensitivity {req.sensitivity!r}")
 
-    risk.score_all(result.findings, model, overrides=overrides)
-    result.findings.sort(key=lambda f: -f.risk_score)
-
-    applied = sum(1 for f in result.findings
-                  if assessment.asset_key(f) in overrides)
+    # The estate-wide sensitivity is a default, not an instruction: an asset
+    # whose lifetime an operator set by hand keeps theirs. Scores, Mosca
+    # records and recommendations are recomputed together by the one shared
+    # function, so the exposure explanation quotes the scenario being shown.
+    applied = assessment.rescore(
+        result.findings, model, store.list_overrides(),
+        profile=result.stats.get("profile"), sensitivity=req.sensitivity)
     # Recorded on the result, not just returned, or the CBOM's own summary
     # would disagree with the components underneath it.
     result.stats["overrides_applied"] = applied
@@ -450,6 +493,7 @@ def recompute_qday(req: QDayRequest) -> dict[str, Any]:
                 "risk_inputs": f.extra.get("risk_inputs"),
                 "exposure_model": f.extra.get("exposure_model"),
                 "assessment": f.extra.get("assessment"),
+                "recommendation": f.recommendation,
             }
             for f in result.findings
         ],
@@ -532,8 +576,9 @@ def preview_assessment(req: PreviewRequest) -> dict[str, Any]:
     if not result:
         raise HTTPException(status_code=404, detail="Unknown scan")
 
-    target = next((f for f in result.findings
-                   if assessment.asset_key(f) == req.asset_key), None)
+    idx = next((i for i, f in enumerate(result.findings)
+                if assessment.asset_key(f) == req.asset_key), None)
+    target = result.findings[idx] if idx is not None else None
     if target is None:
         raise HTTPException(status_code=404,
                             detail=f"No asset {req.asset_key} in scan {req.scan_id}")
@@ -546,12 +591,21 @@ def preview_assessment(req: PreviewRequest) -> dict[str, Any]:
     except (ValueError, InvalidOverride) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    saved = store.get_override(req.asset_key)
+    # The override that a rescore would actually apply, including one saved
+    # under the legacy identity.
+    saved = assessment.match_overrides(
+        result.findings, store.list_overrides()).get(idx, ("", None))[1]
     before = _asset_view(target)
 
     from .engine.normalize import criticality_for
+    chosen = proposed if not proposed.is_empty else saved
     risk.score_finding(target, model, criticality=criticality_for(target),
-                       override=proposed if not proposed.is_empty else saved)
+                       override=chosen)
+    rec = recommend.recommend(target, result.stats.get("profile")
+                              or recommend.PROFILE_GENERAL)
+    if rec:
+        rec = recommend.enrich(target, rec, getattr(chosen, "constraints", None))
+    target.recommendation = rec.to_dict() if rec else None
     after = _asset_view(target)
 
     return {
@@ -888,7 +942,4 @@ def index(token: str = Query("")) -> HTMLResponse:
 app.mount("/static", StaticFiles(directory=str(config.WEB_DIR)), name="static")
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    config.ensure_dirs()
-    store.init()
+

@@ -25,6 +25,7 @@ import os
 import re
 import socket
 import ssl
+import warnings
 from typing import Optional
 
 from .. import netpolicy
@@ -164,8 +165,13 @@ def _probe_version(dest: Destination, version, timeout: float) -> Optional[dict]
     """Try to complete a handshake pinned to one TLS version."""
     ctx = _base_context()
     try:
-        ctx.minimum_version = version
-        ctx.maximum_version = version
+        # Probing TLS 1.0/1.1 is the point: an endpoint that still accepts
+        # them is a finding. Python's deprecation warning for pinning them is
+        # expected here and is not surfaced.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx.minimum_version = version
+            ctx.maximum_version = version
     except (ValueError, AttributeError):
         return None
     try:
@@ -553,8 +559,12 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
     elif supports_pq is True:
         algorithm, title, confidence = "x25519-ml-kem-768", \
             "Hybrid post-quantum key exchange negotiated", 0.97
-        detail = (f"Negotiated {pq_note}. Traffic to this endpoint is already "
-                  f"protected against harvest-now-decrypt-later capture.")
+        detail = (f"Negotiated {pq_note} when the probe offered it. This shows the "
+                  f"endpoint supports a standardised hybrid group. It does not show "
+                  f"that clients which do not offer the group are protected (the "
+                  f"server may still accept classical groups from them), that the "
+                  f"certificate chain or any signature is post-quantum, or that "
+                  f"systems behind this endpoint are. Assess those separately.")
     elif supports_pq is False and observed_group:
         # We offered hybrid, it was declined, AND we separately read what the
         # server actually chose. Only now can a specific mechanism be named.
@@ -623,12 +633,23 @@ def scan(targets: list[str], timeout: float = 4.0,
     findings: list[Finding] = []
     ok = 0
     errors: list[dict[str, str]] = []
+    unreachable: list[str] = []
     for dest in accepted:
         try:
-            findings.extend(scan_endpoint(dest, timeout))
-            ok += 1
+            found = scan_endpoint(dest, timeout)
         except Exception as exc:
-            errors.append({"destination": dest.label, "error": str(exc)})
+            errors.append({"destination": dest.label,
+                           "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        findings.extend(found)
+        # An endpoint that never completed a handshake was requested and not
+        # inspected. It keeps its `net.unreachable` finding -- that is a real
+        # observation -- but it is not counted as probed, and the scan that
+        # contains it is PARTIAL, not COMPLETE.
+        if found and all(f.rule_id == "net.unreachable" for f in found):
+            unreachable.append(dest.label)
+        else:
+            ok += 1
 
     stats: dict = {
         "endpoints_requested": len([t for t in targets if t and t.strip()]),
@@ -637,6 +658,8 @@ def scan(targets: list[str], timeout: float = 4.0,
     }
     if refused:
         stats["endpoints_refused"] = refused
+    if unreachable:
+        stats["endpoints_unreachable"] = unreachable
     if errors:
         stats["endpoint_errors"] = errors
     return findings, stats

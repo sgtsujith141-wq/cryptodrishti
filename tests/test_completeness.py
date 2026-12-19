@@ -1,0 +1,240 @@
+"""Completeness semantics (audit A-02 to A-05, A-07).
+
+COMPLETE means the declared scope was fully inspected. Every test here builds
+a situation in which something requested was *not* inspected and checks that
+the scan says so, in the one block every surface reads.
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from app import completeness as C
+from app import config, orchestrator
+from app.fspolicy import FsPolicy
+from app.netpolicy import NetPolicy
+from app.scanners import certs, source
+
+
+def _tree(tmp_path: Path) -> Path:
+    (tmp_path / "app.py").write_text(
+        "import hashlib\nhashlib.md5(b'x')\n", encoding="utf-8")
+    return tmp_path
+
+
+def _closed_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                      # nothing listens here now
+    return port
+
+
+def _loopback_policy(port: int) -> NetPolicy:
+    return NetPolicy(allowed_ports=frozenset({port}), allow_private=True)
+
+
+# ---- the states ----------------------------------------------------------
+
+def test_clean_directory_scan_is_complete(tmp_path):
+    r = orchestrator.scan_target(_tree(tmp_path), time_budget=60)
+    block = r.stats["completeness"]
+    assert block["state"] == C.COMPLETE, block
+    assert r.stats["complete"] is True
+    assert "declared scope" in block["meaning"]
+
+
+def test_unreachable_endpoint_cannot_produce_complete(tmp_path):
+    port = _closed_port()
+    r = orchestrator.scan_target(
+        _tree(tmp_path), sensors=["source"], endpoints=[f"127.0.0.1:{port}"],
+        net_policy=_loopback_policy(port), time_budget=60)
+    block = r.stats["completeness"]
+    assert block["state"] == C.PARTIAL, block
+    assert r.stats["complete"] is False
+    assert r.stats["endpoints_probed"] == 0
+    assert r.stats["endpoints_unreachable"] == [f"127.0.0.1:{port}"]
+    assert any("did not complete a TLS handshake" in x for x in block["reasons"])
+    # The observation itself is kept: an unreachable endpoint is a fact.
+    assert any(f.rule_id == "net.unreachable" for f in r.findings)
+
+
+def test_endpoint_probe_exception_is_partial(tmp_path, monkeypatch):
+    from app.scanners import network
+
+    def boom(dest, timeout=4.0):
+        raise RuntimeError("synthetic probe failure")
+
+    monkeypatch.setattr(network, "scan_endpoint", boom)
+    port = _closed_port()
+    r = orchestrator.scan_target(
+        _tree(tmp_path), sensors=["source"], endpoints=[f"127.0.0.1:{port}"],
+        net_policy=_loopback_policy(port), time_budget=60)
+    assert r.stats["completeness"]["state"] == C.PARTIAL
+    assert r.stats["endpoint_errors"][0]["error"].startswith("RuntimeError")
+
+
+def test_endpoint_only_scan_with_nothing_reachable_is_failed(tmp_path):
+    port = _closed_port()
+    r = orchestrator.scan_target(
+        _tree(tmp_path), sensors=["source"], endpoints=[f"127.0.0.1:{port}"],
+        net_policy=_loopback_policy(port), time_budget=60)
+    # source ran, so this is PARTIAL. Now ask the pure function about a scan
+    # where the network was the only thing requested.
+    stats = {"sensors_run": [], "endpoints_unreachable": ["h:1"]}
+    assert C.assess(stats, ["network"])["state"] == C.FAILED
+
+
+def test_every_sensor_failing_is_failed(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("synthetic sensor failure")
+    monkeypatch.setitem(orchestrator.SENSORS, "source",
+                        (boom, 40, "Scanning source code"))
+    r = orchestrator.scan_target(_tree(tmp_path), sensors=["source"], time_budget=60)
+    assert r.stats["completeness"]["state"] == C.FAILED
+    assert r.stats["complete"] is False
+
+
+def test_one_sensor_failing_is_partial(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("synthetic sensor failure")
+    monkeypatch.setitem(orchestrator.SENSORS, "binary",
+                        (boom, 20, "Analysing binaries"))
+    r = orchestrator.scan_target(_tree(tmp_path), time_budget=60)
+    assert r.stats["completeness"]["state"] == C.PARTIAL
+    assert any("binary" in x for x in r.stats["completeness"]["reasons"])
+
+
+# ---- invalid sensors -----------------------------------------------------
+
+def test_invalid_sensor_name_is_refused_not_dropped(tmp_path):
+    with pytest.raises(orchestrator.InvalidSensor, match="sourse"):
+        orchestrator.scan_target(_tree(tmp_path), sensors=["sourse"])
+    with pytest.raises(orchestrator.InvalidSensor, match="bogus"):
+        orchestrator.scan_target(_tree(tmp_path), sensors=["source", "bogus"])
+
+
+def test_api_rejects_invalid_sensor(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.api import app
+    with TestClient(app) as client:
+        r = client.post("/api/scan", json={"path": str(_tree(tmp_path)),
+                                           "sensors": ["nope"]})
+    assert r.status_code == 400
+    assert "nope" in r.json()["detail"]
+
+
+# ---- silent skips inside sensors ----------------------------------------
+
+def test_source_file_cap_is_reported(tmp_path):
+    for i in range(5):
+        (tmp_path / f"m{i}.py").write_text("import hashlib\nhashlib.md5()\n")
+    r = orchestrator.scan_target(tmp_path, sensors=["source"], max_files=2,
+                                 time_budget=60)
+    assert r.stats["completeness"]["state"] == C.PARTIAL
+    assert any("source file limit reached" in x
+               for x in r.stats["completeness"]["reasons"])
+
+
+def test_source_cap_equal_to_file_count_is_not_partial(tmp_path):
+    for i in range(2):
+        (tmp_path / f"m{i}.py").write_text("x = 1\n")
+    r = orchestrator.scan_target(tmp_path, sensors=["source"], max_files=2,
+                                 time_budget=60)
+    assert r.stats["completeness"]["state"] == C.COMPLETE
+
+
+def test_oversized_source_file_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MAX_FILE_BYTES", 100)
+    (tmp_path / "big.py").write_text("x = 1\n" * 100)
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    r = orchestrator.scan_target(tmp_path, sensors=["source"], time_budget=60)
+    reasons = r.stats["completeness"]["reasons"]
+    assert r.stats["completeness"]["state"] == C.PARTIAL
+    assert any("source file limit" in x and "1 artefact" in x for x in reasons), reasons
+
+
+def test_unparseable_certificate_is_reported(tmp_path):
+    (tmp_path / "broken.pem").write_bytes(
+        b"-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDIGJyb2tlbg==\n-----END CERTIFICATE-----\n")
+    r = orchestrator.scan_target(tmp_path, sensors=["certificate"], time_budget=60)
+    reasons = r.stats["completeness"]["reasons"]
+    assert r.stats["completeness"]["state"] == C.PARTIAL
+    assert any("certificate could not be parsed" in x for x in reasons)
+
+
+def test_missing_cryptography_makes_certificate_sensor_partial(tmp_path, monkeypatch):
+    monkeypatch.setattr(certs, "_import_x509", lambda: None)
+    r = orchestrator.scan_target(_tree(tmp_path), sensors=["source", "certificate"],
+                                 time_budget=60)
+    block = r.stats["completeness"]
+    assert block["state"] == C.PARTIAL
+    assert "certificate" not in r.stats["sensors_run"]
+    assert any("cryptography" in x for x in block["reasons"])
+
+
+def test_symlink_escape_is_an_exclusion_not_incompleteness(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("x = 1\n")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "ok.py").write_text("x = 1\n")
+    (root / "link.py").symlink_to(outside / "secret.py")
+    r = orchestrator.scan_target(root, sensors=["source"], time_budget=60)
+    block = r.stats["completeness"]
+    assert block["state"] == C.COMPLETE, block
+    assert block["exclusions"].get("symlink escaping the scan root")
+
+
+def test_coverage_from_each_sensor_is_kept(tmp_path):
+    r = orchestrator.scan_target(_tree(tmp_path), time_budget=60)
+    # One sensor's stats must not overwrite another's coverage block.
+    assert {"source", "dependency", "certificate", "config", "binary"} <= set(
+        r.stats["coverage"])
+
+
+def test_stored_scan_without_block_maps_to_legacy_boolean():
+    assert C.state_of({"complete": False}) == C.PARTIAL
+    assert C.state_of({}) == C.COMPLETE
+    assert C.state_of({"completeness": {"state": "FAILED"}}) == C.FAILED
+
+
+# ---- deadline ------------------------------------------------------------
+
+def test_source_deadline_stops_queued_work(tmp_path):
+    """No file starts after the deadline; the overrun is one window at most."""
+    n = 60
+    for i in range(n):
+        (tmp_path / f"f{i:03}.py").write_text("x = 1\n")
+    started: list[float] = []
+    lock = threading.Lock()
+
+    def slow(path, root):
+        with lock:
+            started.append(time.monotonic())
+        time.sleep(0.05)
+        return []
+
+    workers = 2
+    deadline = time.monotonic() + 0.12
+    policy = FsPolicy(root=tmp_path.resolve(), deadline=deadline)
+    t0 = time.monotonic()
+    _, stats = source.scan(tmp_path, workers=workers, policy=policy, scan_one=slow)
+    elapsed = time.monotonic() - t0
+
+    assert "source_incomplete" in stats
+    assert stats["files_scanned"] < n
+    # Nothing was started after the deadline...
+    assert all(s <= deadline + 0.01 for s in started), \
+        [round(s - deadline, 3) for s in started if s > deadline]
+    # ...and returning did not wait for the other ~50 queued files
+    # (sequentially that would be 60 x 0.05 / 2 = 1.5 s).
+    assert elapsed < 0.6, elapsed
+    # Overrun bounded by one in-flight window.
+    assert len(started) <= stats["files_scanned"] + 2 * workers

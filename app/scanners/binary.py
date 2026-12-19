@@ -26,6 +26,7 @@ import struct
 from pathlib import Path
 from typing import Iterator, Optional
 
+from .. import completeness as C
 from .. import config, fspolicy
 from ..fspolicy import FsPolicy
 from ..knowledge import rules_binary as rb
@@ -70,7 +71,9 @@ def file_kind(head: bytes, path: Path) -> Optional[str]:
 
 
 def iter_binaries(root: Path, max_files: int = 4000,
-                  policy: Optional[FsPolicy] = None) -> Iterator[tuple[Path, str]]:
+                  policy: Optional[FsPolicy] = None,
+                  coverage: Optional[dict] = None,
+                  state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         if policy and policy.exhausted():
@@ -86,19 +89,24 @@ def iter_binaries(root: Path, max_files: int = 4000,
                 continue
             try:
                 st = p.stat()
-                if st.st_size < 512 or st.st_size > config.MAX_BINARY_BYTES:
-                    continue
-                with p.open("rb") as fh:
-                    head = fh.read(8)
-            except OSError:
-                continue
+                if st.st_size < 512:
+                    continue                      # too small to be a binary
+                head = fspolicy.open_checked(p, root, 8)
+            except (OSError, fspolicy.PathRefused):
+                continue                          # not known to be a binary
             kind = file_kind(head, p)
             if kind is None:
                 continue
+            if st.st_size > config.MAX_BINARY_BYTES:
+                C.count(coverage, "not_inspected",
+                        f"binary larger than {config.MAX_BINARY_BYTES:,} bytes")
+                continue
+            if count >= max_files:
+                if state is not None:
+                    state["capped"] = True
+                return
             yield p, kind
             count += 1
-            if count >= max_files:
-                return
 
 
 # --------------------------------------------------------------------------
@@ -174,10 +182,12 @@ def _symbols_from_strtab(blob: bytes) -> set[str]:
 # Scanning one binary
 # --------------------------------------------------------------------------
 
-def scan_binary(path: Path, root: Path, kind: str) -> list[Finding]:
+def scan_binary(path: Path, root: Path, kind: str,
+                coverage: Optional[dict] = None) -> list[Finding]:
     try:
-        data = path.read_bytes()
-    except OSError:
+        data = fspolicy.open_checked(path, root, config.MAX_BINARY_BYTES)
+    except (OSError, fspolicy.PathRefused):
+        C.count(coverage, "not_inspected", "binary could not be read")
         return []
 
     try:
@@ -303,24 +313,37 @@ def analyse_bytes(data: bytes, rel: str, kind: str) -> list[Finding]:
 def scan(root: str | Path, max_files: int = 4000,
          on_progress=None,
          policy: Optional[FsPolicy] = None) -> tuple[list[Finding], dict]:
+    """Scan every recognised binary under ``root``.
+
+    Sequential by design. The deadline is checked between binaries, so a scan
+    can overrun its budget by the time it takes to read one binary (at most
+    ``MAX_BINARY_BYTES``).
+    """
     root = Path(root).resolve()
     findings: list[Finding] = []
     counts: dict[str, int] = {}
+    coverage = C.new_coverage()
+    walk: dict = {}
     # Materialised so there is a real denominator to report against; the walk
     # itself is cheap next to reading and pattern-matching each binary.
-    targets = list(iter_binaries(root, max_files, policy))
+    targets = list(iter_binaries(root, max_files, policy, coverage, walk))
     total = len(targets)
+    stats: dict = {"binaries_scanned": 0, "binary_kinds": counts,
+                   "coverage": {"binary": coverage}}
+    if walk.get("capped"):
+        stats["binary_cap_incomplete"] = (
+            f"binary file limit reached ({max_files:,}); more binaries exist")
     if on_progress:
         on_progress(0, total, "binaries")
     for n, (path, kind) in enumerate(targets, 1):
+        if policy and policy.expired():
+            stats["binaries_scanned"] = n - 1
+            stats["binary_incomplete"] = (
+                f"stopped after {n - 1:,} of {total:,} binaries: scan deadline reached")
+            return findings, stats
         counts[kind] = counts.get(kind, 0) + 1
-        findings.extend(scan_binary(path, root, kind))
+        findings.extend(scan_binary(path, root, kind, coverage))
         if on_progress and (n % 5 == 0 or n == total):
             on_progress(n, total, "binaries")
-        if policy and policy.expired():
-            return findings, {
-                "binaries_scanned": n, "binary_kinds": counts,
-                "binary_incomplete": (f"stopped after {n:,} of {total:,} binaries: "
-                                      f"scan deadline reached"),
-            }
-    return findings, {"binaries_scanned": total, "binary_kinds": counts}
+    stats["binaries_scanned"] = total
+    return findings, stats

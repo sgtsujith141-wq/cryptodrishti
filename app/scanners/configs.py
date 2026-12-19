@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 from typing import Iterator, Optional
 
+from .. import completeness as C
 from .. import config, fspolicy
 from ..fspolicy import FsPolicy
 from ..knowledge.rules_source import _norm_alg
@@ -94,7 +95,9 @@ _DIRECTIVES = re.compile(
 
 
 def iter_config_files(root: Path, max_files: int = 800,
-                      policy: Optional[FsPolicy] = None) -> Iterator[tuple[Path, str]]:
+                      policy: Optional[FsPolicy] = None,
+                      coverage: Optional[dict] = None,
+                      state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         if policy and policy.exhausted():
@@ -113,19 +116,26 @@ def iter_config_files(root: Path, max_files: int = 800,
                 continue
             try:
                 if p.stat().st_size > 500_000:
+                    C.count(coverage, "not_inspected",
+                            "configuration file larger than 500,000 bytes")
                     continue
             except OSError:
+                C.count(coverage, "not_inspected", "could not stat file")
                 continue
+            if count >= max_files:
+                if state is not None:
+                    state["capped"] = True
+                return
             yield p, kind
             count += 1
-            if count >= max_files:
-                return
 
 
-def scan_file(path: Path, root: Path, kind: str) -> list[Finding]:
+def scan_file(path: Path, root: Path, kind: str,
+              coverage: Optional[dict] = None) -> list[Finding]:
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+        text = fspolicy.read_text_checked(path, root)
+    except (OSError, fspolicy.PathRefused):
+        C.count(coverage, "not_inspected", "configuration file could not be read")
         return []
     try:
         rel = str(path.relative_to(root))
@@ -227,7 +237,13 @@ def scan(root: str | Path, max_files: int = 800,
     root = Path(root).resolve()
     findings: list[Finding] = []
     n = 0
-    for path, kind in iter_config_files(root, max_files, policy):
+    coverage = C.new_coverage()
+    walk: dict = {}
+    for path, kind in iter_config_files(root, max_files, policy, coverage, walk):
         n += 1
-        findings.extend(scan_file(path, root, kind))
-    return findings, {"config_files_scanned": n}
+        findings.extend(scan_file(path, root, kind, coverage))
+    stats: dict = {"config_files_scanned": n, "coverage": {"config": coverage}}
+    if walk.get("capped"):
+        stats["config_incomplete"] = (
+            f"configuration file limit reached ({max_files:,}); more files exist")
+    return findings, stats

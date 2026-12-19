@@ -707,14 +707,17 @@ def score_all(findings: Iterable[Finding], qday: Optional[QDayModel] = None,
     from .normalize import criticality_for
 
     qday = qday or QDayModel()
-    overrides = overrides or {}
+    findings = list(findings)
+    matched = A.match_overrides(findings, overrides or {})
     out = []
-    for f in findings:
-        key = A.asset_key(f)
-        f.extra["asset_key"] = key
+    for i, f in enumerate(findings):
+        f.extra["asset_key"] = A.asset_key(f)
+        key, override = matched.get(i, ("", None))
+        if key:
+            f.extra["override_key"] = key
         out.append(score_finding(f, qday, now_year,
                                  criticality=criticality_for(f),
-                                 override=overrides.get(key)))
+                                 override=override))
     return out
 
 

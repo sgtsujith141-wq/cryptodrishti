@@ -439,7 +439,8 @@ def recommend_all(findings: list[Finding], profile: str = PROFILE_GENERAL,
     for f in findings:
         rec = recommend(f, profile)
         if rec:
-            override = overrides.get((f.extra or {}).get("asset_key"))
+            extra = f.extra or {}
+            override = overrides.get(extra.get("override_key") or extra.get("asset_key"))
             rec = enrich(f, rec, getattr(override, "constraints", None))
         f.recommendation = rec.to_dict() if rec else None
     return findings

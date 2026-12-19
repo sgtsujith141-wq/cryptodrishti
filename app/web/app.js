@@ -692,6 +692,9 @@ async function recomputeQday(persist) {
       if (d.exposure_model) f.extra.exposure_model = d.exposure_model;
       if (d.assessment) f.extra.assessment = d.assessment;
       if (d.asset_key) f.extra.asset_key = d.asset_key;
+      /* The recommendation quotes X, Y and Z; it is recomputed server-side
+         with the score, so it is replaced together with it. */
+      if ("recommendation" in d) f.recommendation = d.recommendation;
     }
     setAssessmentState(data.state, data.overrides_applied, data.assessment_date);
     const rank = new Map(data.order.map((id, i) => [id, i]));

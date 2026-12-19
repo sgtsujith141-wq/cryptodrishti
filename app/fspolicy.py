@@ -202,3 +202,61 @@ def filter_dirnames(dirpath: str, dirnames: list[str], skip: set[str],
             continue
         keep.append(d)
     dirnames[:] = keep
+
+
+# --------------------------------------------------------------------------
+# Reading a file that was checked
+#
+# ``readable()`` decides whether a path may be read; the sensor opens it
+# later. Between the two, a file can be replaced by a symlink to somewhere
+# outside the root. These helpers close the *final-component* half of that
+# race: the resolved path is opened with O_NOFOLLOW, and the opened file's
+# device and inode must match what was checked. A parent directory swapped
+# between the check and the open is not caught -- that needs openat()-style
+# walking from a held root descriptor -- and is recorded in
+# docs/research/LIMITATIONS.md. The threat model is a single local operator
+# scanning their own tree, not a hostile co-tenant.
+# --------------------------------------------------------------------------
+
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def open_checked(path: Path, root: Path, max_bytes: Optional[int] = None) -> bytes:
+    """Read ``path`` only if it still resolves inside ``root``.
+
+    Raises ``PathRefused`` if the path escapes the root or changed identity
+    between resolution and open, ``OSError`` if it cannot be read. Reads at
+    most ``max_bytes`` (``None`` = whole file).
+    """
+    try:
+        real = Path(os.path.realpath(path))
+    except (OSError, RuntimeError) as exc:
+        raise PathRefused(f"cannot resolve {path}: {exc}")
+    try:
+        real.relative_to(root)
+    except ValueError:
+        raise PathRefused(f"{path} resolves outside the scan root")
+
+    before = os.stat(real)
+    fd = os.open(real, os.O_RDONLY | _O_NOFOLLOW)
+    try:
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise PathRefused(f"{path} changed between check and open")
+        chunks = []
+        remaining = max_bytes if max_bytes is not None else -1
+        while remaining != 0:
+            chunk = os.read(fd, 1 << 20 if remaining < 0 else min(1 << 20, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if remaining > 0:
+                remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def read_text_checked(path: Path, root: Path,
+                      max_bytes: Optional[int] = None) -> str:
+    return open_checked(path, root, max_bytes).decode("utf-8", errors="ignore")

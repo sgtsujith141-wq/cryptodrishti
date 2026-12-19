@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Iterator, Optional
 
+from .. import completeness as C
 from .. import config, fspolicy
 from ..fspolicy import FsPolicy
 from ..knowledge import algorithms as K
@@ -82,7 +83,8 @@ _CARGO = re.compile(r'^\s*([A-Za-z0-9_\-]+)\s*=\s*["{]?\s*(?:version\s*=\s*)?"?(
 
 
 def iter_manifests(root: Path, max_files: int = 500,
-                   policy: Optional[FsPolicy] = None) -> Iterator[tuple[Path, str]]:
+                   policy: Optional[FsPolicy] = None,
+                   state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
         if policy and policy.exhausted():
@@ -96,10 +98,12 @@ def iter_manifests(root: Path, max_files: int = 500,
                 p = Path(dirpath) / name
                 if policy and not fspolicy.readable(p, root, policy):
                     continue
+                if count >= max_files:
+                    if state is not None:
+                        state["capped"] = True
+                    return
                 yield p, kind
                 count += 1
-                if count >= max_files:
-                    return
 
 
 def _extract(text: str, kind: str, path: Path) -> list[tuple[str, str]]:
@@ -139,12 +143,15 @@ def scan(root: str | Path, max_files: int = 500,
     root = Path(root).resolve()
     findings: list[Finding] = []
     n = 0
+    coverage = C.new_coverage()
+    walk: dict = {}
 
-    for path, kind in iter_manifests(root, max_files, policy):
+    for path, kind in iter_manifests(root, max_files, policy, walk):
         n += 1
         try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+            text = fspolicy.read_text_checked(path, root, 4_000_000)
+        except (OSError, fspolicy.PathRefused):
+            C.count(coverage, "not_inspected", "manifest could not be read")
             continue
         try:
             rel = str(path.relative_to(root))
@@ -153,7 +160,11 @@ def scan(root: str | Path, max_files: int = 500,
 
         findings.extend(analyse_manifest(text, kind, rel))
 
-    return findings, {"manifests_scanned": n}
+    stats: dict = {"manifests_scanned": n, "coverage": {"dependency": coverage}}
+    if walk.get("capped"):
+        stats["dependency_incomplete"] = (
+            f"dependency manifest limit reached ({max_files:,}); more manifests exist")
+    return findings, stats
 
 
 def manifest_kind(filename: str) -> Optional[str]:
