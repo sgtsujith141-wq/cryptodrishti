@@ -11,6 +11,9 @@ const state = {
   classFilter: null,
   pollTimer: null, qdayTimer: null, clockTimer: null, t0: 0, shown: {},
 };
+// An unshadowed name for the console state: some editors below use a local
+// `state` for a status element.
+const consoleState = state;
 
 /* Assurance: what a finding's evidence actually establishes. Kept visually
    distinct from the quantum class, because they answer different questions and
@@ -1312,19 +1315,24 @@ function assessmentEditor(f, assetKey) {
 
   saveBtn.addEventListener("click", async () => {
     try {
-      await api("/api/assessment/override/" + encodeURIComponent(assetKey), {
+      await api("/api/assessment/override/" + encodeURIComponent(assetKey)
+                + (consoleState.scanId
+                   ? "?scan_id=" + encodeURIComponent(consoleState.scanId) : ""), {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body()),
       });
       wrap.classList.remove("is-preview");
-      state.textContent = "Saved. This asset now uses your inputs on every rescore.";
-      outcome.textContent = "Re-run the Q-Day control or rescan to see it applied.";
+      state.textContent = "Saved, and applied to this scan's stored assessment.";
+      outcome.textContent = "Exports of this scan now use these inputs. Other scans "
+        + "pick them up on their next rescore.";
     } catch (e) { outcome.textContent = "Rejected: " + e.message; }
   });
 
   resetBtn.addEventListener("click", async () => {
     try {
-      await api("/api/assessment/override/" + encodeURIComponent(assetKey),
+      await api("/api/assessment/override/" + encodeURIComponent(assetKey)
+                + (consoleState.scanId
+                   ? "?scan_id=" + encodeURIComponent(consoleState.scanId) : ""),
                 { method: "DELETE" });
       wrap.classList.remove("is-preview");
       for (const input of Object.values(fields)) input.value = "";

@@ -43,6 +43,11 @@ def _site(f: Finding) -> tuple:
     return (f.scanner, f.asset_type, _LINE.sub("", f.primary_location or ""))
 
 
+def scenario_of(result: ScanResult) -> risk.QDayModel:
+    """The Q-Day scenario a stored scan was last scored under."""
+    return _scenario_of(result)
+
+
 def _scenario_of(result: ScanResult) -> risk.QDayModel:
     for f in result.findings:
         q = ((f.extra or {}).get("assessment") or {}).get("qday")

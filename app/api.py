@@ -545,23 +545,66 @@ def list_asset_overrides() -> dict[str, Any]:
     return {"overrides": {k: v.to_dict() for k, v in store.list_overrides().items()}}
 
 
+def _apply_overrides_to_scan(scan_id: str) -> int:
+    """Re-score one stored scan under its own persisted scenario and save it.
+
+    Without this, saving an override left the scan the operator was looking
+    at unchanged until its next rescore, so a CBOM or report exported in
+    between disagreed with the inputs just saved (audit A-34). Each finding
+    keeps its own sensitivity, and the scenario is the one the scan was last
+    persisted under, so nothing but the override changes.
+    """
+    from . import diff
+    result = store.load_result(scan_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Unknown scan")
+    applied = assessment.rescore(result.findings, diff.scenario_of(result),
+                                 store.list_overrides(),
+                                 profile=result.stats.get("profile"))
+    result.stats["overrides_applied"] = applied
+    result.stats["assessed_on"] = risk.assessment_date().isoformat()
+    store.save_scan(result, risk.portfolio_summary(result.findings))
+    return applied
+
+
 @app.put("/api/assessment/override/{asset_key}")
-def put_asset_override(asset_key: str, req: OverrideRequest) -> dict[str, Any]:
-    """Save one asset's inputs. This is the explicit write."""
+def put_asset_override(asset_key: str, req: OverrideRequest,
+                       scan_id: str = Query("", max_length=64)) -> dict[str, Any]:
+    """Save one asset's inputs. This is the explicit write.
+
+    With ``scan_id``, that scan's stored assessment is re-scored at once, so
+    its API view, CBOM and report reflect the override immediately. Other
+    scans pick it up on their next rescore.
+    """
+    if scan_id and not store.get_scan(scan_id):
+        raise HTTPException(status_code=404, detail="Unknown scan")
     try:
         override = AssetOverride.parse(asset_key, req.model_dump(exclude_none=True))
     except InvalidOverride as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     store.save_override(override)
+    applied_to = None
+    if scan_id:
+        _apply_overrides_to_scan(scan_id)
+        applied_to = scan_id
     return {"asset_key": asset_key, "override": override.to_dict(),
-            "state": "saved", "persisted": not override.is_empty}
+            "state": "saved", "persisted": not override.is_empty,
+            "applied_to_scan": applied_to}
 
 
 @app.delete("/api/assessment/override/{asset_key}")
-def clear_asset_override(asset_key: str) -> dict[str, Any]:
+def clear_asset_override(asset_key: str,
+                         scan_id: str = Query("", max_length=64)) -> dict[str, Any]:
     """Reset one asset to derived and default inputs."""
+    if scan_id and not store.get_scan(scan_id):
+        raise HTTPException(status_code=404, detail="Unknown scan")
     store.delete_override(asset_key)
-    return {"asset_key": asset_key, "override": None, "state": "reset"}
+    applied_to = None
+    if scan_id:
+        _apply_overrides_to_scan(scan_id)
+        applied_to = scan_id
+    return {"asset_key": asset_key, "override": None, "state": "reset",
+            "applied_to_scan": applied_to}
 
 
 @app.post("/api/assessment/preview")

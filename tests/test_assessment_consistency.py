@@ -388,3 +388,75 @@ def test_app_startup_and_shutdown_run_migrations(tmp_path, monkeypatch):
     with TestClient(app) as c:
         assert c.get("/healthz").status_code == 200
     assert store.schema_version() == store.SCHEMA_VERSION
+
+
+# ---- A-34: a saved override reaches the viewed scan's exports at once -----
+
+def _inputs(client, scan_id, key):
+    f = next(x for x in client.get(f"/api/scan/{scan_id}").json()["findings"]
+             if x["extra"]["asset_key"] == key)
+    return f["extra"]["risk_inputs"]["migration_years"], f["risk_score"]
+
+
+def test_saving_with_scan_id_updates_stored_scan_and_exports(tmp_path, client):
+    r = _scan_and_save(tmp_path)
+    try:
+        key = A.asset_key(_vulnerable(r.findings)[0])
+        before_inputs, before_score = _inputs(client, r.id, key)
+        assert before_inputs["provenance"] != A.OPERATOR
+
+        resp = client.put(f"/api/assessment/override/{key}?scan_id={r.id}",
+                          json={"migration_years": 9.5}).json()
+        assert resp["applied_to_scan"] == r.id
+        inputs, score = _inputs(client, r.id, key)
+        assert inputs == {**inputs, "value": 9.5, "provenance": A.OPERATOR}
+        assert score != before_score
+
+        # The stored scan, which the CBOM and report are built from, agrees.
+        stored = next(f for f in store.load_result(r.id).findings
+                      if A.asset_key(f) == key)
+        assert stored.risk_score == score
+        assert stored.extra["risk_inputs"]["migration_years"]["value"] == 9.5
+        cbom = client.get(f"/api/scan/{r.id}/cbom").json()
+        assert cbom["components"]
+
+        # Reset applies too.
+        client.delete(f"/api/assessment/override/{key}?scan_id={r.id}")
+        inputs, score = _inputs(client, r.id, key)
+        assert inputs["provenance"] != A.OPERATOR and score == before_score
+    finally:
+        store.delete_scan(r.id)
+
+
+def test_saving_keeps_the_scans_persisted_scenario(tmp_path, client):
+    r = _scan_and_save(tmp_path)
+    try:
+        client.post("/api/qday", json={"scan_id": r.id, "earliest": 2028,
+                                       "likely": 2030, "latest": 2036, "persist": True})
+        key = A.asset_key(_vulnerable(r.findings)[0])
+        client.put(f"/api/assessment/override/{key}?scan_id={r.id}",
+                   json={"criticality": 1.5})
+        for f in store.load_result(r.id).findings:
+            q = f.extra["assessment"]["qday"]
+            assert (q["earliest"], q["likely"], q["latest"]) == (2028, 2030, 2036)
+    finally:
+        store.delete_scan(r.id)
+
+
+def test_unknown_scan_id_is_refused_before_saving(client):
+    r = client.put("/api/assessment/override/" + "a" * 16 + "?scan_id=nope",
+                   json={"migration_years": 4})
+    assert r.status_code == 404
+    assert store.list_overrides() == {}
+
+
+def test_saving_without_scan_id_leaves_stored_scans_unchanged(tmp_path, client):
+    r = _scan_and_save(tmp_path)
+    try:
+        key = A.asset_key(_vulnerable(r.findings)[0])
+        _, before = _inputs(client, r.id, key)
+        client.put(f"/api/assessment/override/{key}", json={"migration_years": 9.5})
+        _, after = _inputs(client, r.id, key)
+        assert after == before        # applied on the next rescore, as before
+    finally:
+        store.delete_scan(r.id)
