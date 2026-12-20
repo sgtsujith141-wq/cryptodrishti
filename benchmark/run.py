@@ -19,6 +19,20 @@ of ``sha3-256``, which is the whole reason the identity work in M2 happened.
 
 Purpose and assurance are scored separately, over the true positives only:
 getting the purpose of something you never found is not an achievement.
+
+**Strict metrics** (``strict`` in the JSON, a second table in the report) are
+computed alongside these, never instead of them, so earlier results stay
+comparable. Strict differs in four ways, each of which the historical rules
+treat leniently:
+
+1. A finding in a corpus file that is labelled neither positive nor negative
+   is a false positive, not out of scope.
+2. Purpose and assurance are correct only if *every* finding at the key
+   agrees with the label, not merely one of them.
+3. A purpose labelled ambiguous is scored: it is correct only if the tool
+   left it ``unknown``. Claiming a purpose the code does not settle is wrong.
+4. End-to-end accuracy counts an expected item correct only if it was found
+   and its purpose and assurance were both strictly correct.
 """
 
 from __future__ import annotations
@@ -192,6 +206,62 @@ def score(expected: list[dict], actual: list[dict],
     }
 
 
+def strict_score(expected: list[dict], actual: list[dict],
+                 negative_files: set[str]) -> dict[str, Any]:
+    """The strict variant described in the module docstring."""
+    expected_by_key = {(e["file"], e.get("line"), e["algorithm"]): e for e in expected}
+    file_level = {k for k in expected_by_key if k[1] is None}
+
+    actual_by_key: dict[tuple, list[dict]] = defaultdict(list)
+    for a in actual:
+        k = key_of(a)
+        if k[1] is not None and (k[0], None, k[2]) in file_level:
+            k = (k[0], None, k[2])
+        actual_by_key[k].append(a)
+
+    labelled = {e["file"] for e in expected} | set(negative_files)
+    matched = set(expected_by_key) & set(actual_by_key)
+    missed = set(expected_by_key) - matched
+    spurious = set(actual_by_key) - set(expected_by_key)
+    unlabelled = sorted({k[0] for k in spurious if k[0] not in labelled})
+
+    purpose_ok = assurance_ok = e2e_ok = 0
+    ambiguous_ok = ambiguous_total = 0
+    errors: list[dict] = []
+    for key in sorted(matched):
+        exp, found = expected_by_key[key], actual_by_key[key]
+        purposes = {f["purpose"] for f in found}
+        if exp.get("purpose_ambiguous"):
+            ambiguous_total += 1
+            p_ok = purposes == {"unknown"}
+            ambiguous_ok += p_ok
+        else:
+            p_ok = purposes == {exp["purpose"]}
+        a_ok = {f["assurance"] for f in found} == {exp["assurance"]}
+        purpose_ok += p_ok
+        assurance_ok += a_ok
+        e2e_ok += p_ok and a_ok
+        if not (p_ok and a_ok):
+            errors.append({"key": list(key),
+                           "purpose": {"expected": "unknown" if exp.get("purpose_ambiguous")
+                                       else exp["purpose"], "got": sorted(purposes)},
+                           "assurance": {"expected": exp["assurance"],
+                                         "got": sorted({f["assurance"] for f in found})}})
+
+    m = metrics(len(matched), len(spurious), len(missed))
+    return {
+        "definition": "see benchmark/run.py module docstring, 'Strict metrics'",
+        "overall": m,
+        "unlabelled_files_with_findings": unlabelled,
+        "purpose_accuracy": _ratio(purpose_ok, len(matched)),
+        "ambiguous_left_unknown": _ratio(ambiguous_ok, ambiguous_total),
+        "assurance_accuracy": _ratio(assurance_ok, len(matched)),
+        "end_to_end_accuracy": _ratio(e2e_ok, len(expected_by_key)),
+        "errors": errors,
+        "false_positive_keys": [list(k) for k in sorted(spurious)],
+    }
+
+
 def metrics(tp: int, fp: int, fn: int) -> dict[str, Any]:
     precision = tp / (tp + fp) if (tp + fp) else None
     recall = tp / (tp + fn) if (tp + fn) else None
@@ -306,8 +376,11 @@ def run(detail: bool = False, tls: bool = True,
         "purpose_errors": result["purpose"]["wrong"],
         "assurance_errors": result["assurance"]["wrong"],
         "network": probe_local_tls() if tls else {"ran": False, "skipped": True},
+        "strict": strict_score(manifest["expected"], actual, negative_files),
     }
     if not detail:
+        out["strict"].pop("errors")
+        out["strict"].pop("false_positive_keys")
         for key in ("false_negatives", "false_positives", "negative_file_hits"):
             out[key + "_count"] = len(out[key])
     return out
@@ -390,7 +463,7 @@ def render(result: dict[str, Any]) -> str:
 
     perr = result.get("purpose_errors", [])
     if perr:
-        lines += ["", "PURPOSE MISMATCHES:"]
+        lines += ["", "PURPOSE MISMATCHES (historical rule):"]
         for e in perr[:30]:
             f, line, alg = e["key"]
             lines.append(f"  - {alg:<14} {f}:{line}  expected {e['expected']},"
@@ -402,6 +475,28 @@ def render(result: dict[str, Any]) -> str:
             f, line, alg = e["key"]
             lines.append(f"  - {alg:<14} {f}:{line}  expected {e['expected']},"
                          f" got {', '.join(e['got'])}")
+    st = result.get("strict")
+    if st:
+        o = st["overall"]
+        lines += ["", "STRICT METRICS (reported alongside, not instead of, the table above)",
+                  "-" * 72,
+                  f"  TP {o['tp']}  FP {o['fp']}  FN {o['fn']}   precision {o['precision']}"
+                  f"  recall {o['recall']}  F1 {o['f1']}"]
+        for name, label in (("purpose_accuracy", "purpose (every finding agrees)"),
+                            ("ambiguous_left_unknown", "ambiguous purpose left unknown"),
+                            ("assurance_accuracy", "assurance (every finding agrees)"),
+                            ("end_to_end_accuracy", "end-to-end (found + purpose + assurance)")):
+            r = st[name]
+            lines.append(f"  {label:<42} {r['correct']}/{r['scored']}"
+                         f"  ({r['accuracy'] if r['accuracy'] is not None else 'n/a'})")
+        if st["unlabelled_files_with_findings"]:
+            lines.append("  findings in unlabelled files: "
+                         + ", ".join(st["unlabelled_files_with_findings"][:8]))
+        for e in st.get("errors", [])[:20]:
+            f, line, alg = e["key"]
+            lines.append(f"  - {alg:<14} {f}:{line}  purpose {e['purpose']['expected']}"
+                         f" got {e['purpose']['got']}; assurance {e['assurance']['expected']}"
+                         f" got {e['assurance']['got']}")
     return "\n".join(lines)
 
 
