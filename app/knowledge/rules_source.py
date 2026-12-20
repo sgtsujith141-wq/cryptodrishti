@@ -694,6 +694,224 @@ _add(
       0.95, purpose=P.KEY_ESTABLISHMENT),
 )
 
+# ---- Rust ------------------------------------------------------------------
+#
+# Pattern rules over the RustCrypto crates (rsa, aes, aes-gcm, sha1, md-5,
+# sha2, des, p256/p384, ed25519-dalek, x25519-dalek, ml-kem), ring and the
+# openssl crate. Pattern matching only: a type that is imported and never
+# constructed is not reached by these rules, and a value passed through a
+# generic parameter is not followed. See docs/research/LIMITATIONS.md.
+
+def _resolve_rust_aes(m: re.Match) -> dict:
+    bits = m.group("bits")
+    mode = "gcm-siv" if m.group("siv") else ("gcm" if m.group("gcm") else None)
+    return {"algorithm": f"aes-{bits}", "key_size": int(bits), "mode": mode,
+            "context": m.group(0)}
+
+
+def _resolve_suffix_size(prefix: str) -> Callable[[re.Match], dict]:
+    def _r(m: re.Match) -> dict:
+        return {"algorithm": f"{prefix}{m.group('n')}", "context": m.group(0)}
+    return _r
+
+
+_RING_SIG = {
+    "ECDSA_P256": "ecdsa-p-256", "ECDSA_P384": "ecdsa-p-384",
+    "ED25519": "ed25519", "RSA_PKCS1": "rsa", "RSA_PSS": "rsa",
+}
+_RING_AGREE = {"X25519": "x25519", "ECDH_P256": "ecdh", "ECDH_P384": "ecdh"}
+
+
+def _resolve_ring(table: dict, padding: bool = False) -> Callable[[re.Match], dict]:
+    def _r(m: re.Match) -> dict:
+        name = m.group("transform").upper()
+        alg = next((v for k, v in table.items() if name.startswith(k)), "unknown")
+        out = {"algorithm": alg, "context": m.group(0)}
+        if padding and name.startswith("RSA_PSS"):
+            out["padding"] = "pss"
+        elif padding and name.startswith("RSA_PKCS1"):
+            out["padding"] = "pkcs1v15"
+        return out
+    return _r
+
+
+def _resolve_rust_openssl_cipher(m: re.Match) -> dict:
+    return resolve_openssl_evp(re.match(r".*", "EVP_" + m.group("transform")))
+
+
+_add(
+    R("rust.rsa.keygen", ("rust",),
+      r'\bRsaPrivateKey\s*::\s*new\s*\([^,()]*,\s*(?P<size>\d{3,5})\s*\)',
+      resolve_keysize("rsa"), "Rust rsa crate key generation",
+      "Generation does not reveal the key's purpose; left unresolved.", 0.9),
+    R("rust.rsa.keygen.unsized", ("rust",),
+      r'\bRsaPrivateKey\s*::\s*new\s*\((?![^,()]*,\s*\d{3,5}\s*\))',
+      resolve_named("rsa"), "Rust rsa crate key generation",
+      "Key size is not a literal at the call site.", 0.85),
+    R("rust.rsa.sign", ("rust",),
+      r'\b(?:Pkcs1v15Sign|pss\s*::\s*(?:Blinded)?SigningKey|pkcs1v15\s*::\s*SigningKey|'
+      r'pss\s*::\s*VerifyingKey|pkcs1v15\s*::\s*VerifyingKey)\b',
+      resolve_named("rsa"), "Rust rsa crate signing",
+      "A signing call site. The replacement is ML-DSA, not a KEM.", 0.9,
+      purpose=P.SIGNATURE),
+    R("rust.rsa.encrypt", ("rust",),
+      r'\b(?:Pkcs1v15Encrypt|Oaep\s*::\s*new(?:_with_mgf_hash)?)\b',
+      lambda m: {"algorithm": "rsa", "context": m.group(0),
+                 "padding": "oaep" if "Oaep" in m.group(0) else "pkcs1v15"},
+      "Rust rsa crate key transport",
+      "Public-key encryption of a key. The replacement is a KEM-based construction.",
+      0.9, purpose=P.KEY_ESTABLISHMENT),
+    R("rust.ring.signature", ("rust",),
+      r'\bsignature\s*::\s*(?P<transform>ECDSA_P256_SHA256_\w+|ECDSA_P384_SHA384_\w+|'
+      r'ED25519|RSA_PKCS1_\w+|RSA_PSS_\w+)\b',
+      _resolve_ring(_RING_SIG, padding=True), "ring signature algorithm", "", 0.9,
+      purpose=P.SIGNATURE),
+    R("rust.ring.agreement", ("rust",),
+      r'\bagreement\s*::\s*(?P<transform>X25519|ECDH_P256|ECDH_P384)\b',
+      _resolve_ring(_RING_AGREE), "ring key agreement", "", 0.9,
+      purpose=P.KEY_ESTABLISHMENT),
+    R("rust.ecdsa", ("rust",),
+      r'\bp(?P<n>256|384|521)\s*::\s*ecdsa\s*::\s*(?:SigningKey|VerifyingKey|Signature)\b',
+      _resolve_suffix_size("ecdsa-p-"), "Rust ECDSA (RustCrypto)", "", 0.9,
+      purpose=P.SIGNATURE),
+    R("rust.ecdh", ("rust",),
+      r'\bp(?:256|384|521)\s*::\s*ecdh\s*::\s*(?:EphemeralSecret|diffie_hellman)\b',
+      resolve_named("ecdh"), "Rust ECDH (RustCrypto)", "", 0.9,
+      purpose=P.KEY_ESTABLISHMENT),
+    R("rust.ed25519", ("rust",),
+      r'\bed25519_dalek\s*::\s*(?:SigningKey|VerifyingKey|Signature|Keypair)\b',
+      resolve_named("ed25519"), "Ed25519 (ed25519-dalek)", "", 0.9,
+      purpose=P.SIGNATURE),
+    R("rust.x25519", ("rust",),
+      r'\bx25519_dalek\s*::\s*(?:EphemeralSecret|StaticSecret|PublicKey|ReusableSecret)\b',
+      resolve_named("x25519"), "X25519 (x25519-dalek)", "", 0.9,
+      purpose=P.KEY_ESTABLISHMENT),
+    R("rust.weakhash", ("rust",),
+      r'\b(?P<transform>Md5|Sha1)\s*::\s*(?:new|digest)\b|\bmd5\s*::\s*compute\s*\(',
+      lambda m: {"algorithm": "md5" if (m.group("transform") or "md5").lower() == "md5"
+                 else "sha1", "context": m.group(0)},
+      "Weak hash function", "", 0.9, purpose=P.HASHING),
+    R("rust.sha2", ("rust",),
+      r'\bSha(?P<transform>224|256|384|512)\s*::\s*(?:new|digest)\b',
+      lambda m: {"algorithm": f"sha{m.group('transform')}", "context": m.group(0)},
+      "Hash function selected", "", 0.9, purpose=P.HASHING),
+    R("rust.aes", ("rust",),
+      r'\bAes(?P<bits>128|192|256)(?P<gcm>Gcm)?(?P<siv>Siv)?\b(?=\s*(?:::|<|\{|\())',
+      _resolve_rust_aes, "AES (RustCrypto)", "", 0.85, purpose=P.ENCRYPTION),
+    R("rust.chacha", ("rust",),
+      r'\b(?:X?ChaCha20Poly1305)\s*::\s*new\b',
+      resolve_named("chacha20"), "ChaCha20-Poly1305 (RustCrypto)", "", 0.9,
+      purpose=P.ENCRYPTION),
+    R("rust.des", ("rust",),
+      r'\bdes\s*::\s*(?:Des|TdesEde3|TdesEde2)\b',
+      resolve_named("3des"), "DES / Triple-DES (RustCrypto)", "", 0.9,
+      purpose=P.ENCRYPTION),
+    R("rust.openssl.rsa", ("rust",),
+      r'\bRsa\s*::\s*generate\s*\(\s*(?P<size>\d{3,5})\s*\)',
+      resolve_keysize("rsa"), "openssl crate RSA key generation", "", 0.9),
+    R("rust.openssl.digest", ("rust",),
+      r'\bMessageDigest\s*::\s*(?P<transform>md5|sha1|sha224|sha256|sha384|sha512|'
+      r'sha3_256|sha3_512)\s*\(\s*\)',
+      resolve_capture, "openssl crate digest", "", 0.9, purpose=P.HASHING),
+    R("rust.openssl.cipher", ("rust",),
+      r'\bCipher\s*::\s*(?P<transform>(?:aes_(?:128|192|256)|des_ede3|des|rc4|bf|chacha20)'
+      r'(?:_[a-z0-9]+)*)\s*\(\s*\)',
+      lambda m: resolve_openssl_evp(re.search(r".+", "EVP_" + m.group("transform"))),
+      "openssl crate cipher", "", 0.9, purpose=P.ENCRYPTION),
+    R("rust.smallrng", ("rust",),
+      r'\b(?:SmallRng|rand_pcg\s*::\s*Pcg\w*)\b',
+      resolve_named("weak-rng"), "Non-cryptographic random number generator",
+      "SmallRng and PCG are fast, predictable generators; use OsRng or a CSPRNG "
+      "for key material.", 0.7, purpose=P.RANDOMNESS),
+    R("rust.mlkem", ("rust",),
+      r'\bMlKem(?P<n>512|768|1024)\b',
+      _resolve_suffix_size("ml-kem-"), "Post-quantum KEM in use (ml-kem crate)",
+      "Evidence of an already-migrated code path.", 0.85,
+      purpose=P.KEY_ESTABLISHMENT),
+)
+
+# ---- Swift -----------------------------------------------------------------
+#
+# CryptoKit, CommonCrypto and the Security framework. Pattern matching only,
+# with the same limits as the Rust rules.
+
+_SWIFT_CURVE = {"256": "p-256", "384": "p-384", "521": "p-521"}
+
+_add(
+    R("swift.cryptokit.hash", ("swift",),
+      r'\b(?:Insecure\s*\.\s*)?(?P<transform>MD5|SHA1|SHA256|SHA384|SHA512)\s*\.\s*hash\s*\(',
+      resolve_capture, "CryptoKit hash", "", 0.9, purpose=P.HASHING),
+    R("swift.cryptokit.hmac", ("swift",),
+      r'\bHMAC\s*<\s*(?:Insecure\s*\.\s*)?(?P<transform>MD5|SHA1|SHA256|SHA384|SHA512)\s*>',
+      resolve_capture, "CryptoKit HMAC",
+      "A MAC: security rests on the hash's keyed behaviour, not on collision "
+      "resistance.", 0.9, purpose=P.AUTHENTICATION),
+    R("swift.cryptokit.aesgcm", ("swift",),
+      r'\bAES\s*\.\s*GCM\s*\.\s*(?:seal|open|SealedBox)\b',
+      lambda m: {"algorithm": "aes", "mode": "gcm", "context": m.group(0)},
+      "CryptoKit AES-GCM", "Key size is set by the SymmetricKey, not at this call.",
+      0.9, purpose=P.ENCRYPTION),
+    R("swift.cryptokit.chachapoly", ("swift",),
+      r'\bChaChaPoly\s*\.\s*(?:seal|open|SealedBox)\b',
+      resolve_named("chacha20"), "CryptoKit ChaChaPoly", "", 0.9, purpose=P.ENCRYPTION),
+    R("swift.cryptokit.ecdsa", ("swift",),
+      r'\bP(?P<n>256|384|521)\s*\.\s*Signing\s*\.',
+      lambda m: {"algorithm": f"ecdsa-{_SWIFT_CURVE[m.group('n')]}", "context": m.group(0)},
+      "CryptoKit ECDSA", "", 0.9, purpose=P.SIGNATURE),
+    R("swift.cryptokit.ecdh", ("swift",),
+      r'\bP(?:256|384|521)\s*\.\s*KeyAgreement\s*\.',
+      resolve_named("ecdh"), "CryptoKit ECDH", "", 0.9, purpose=P.KEY_ESTABLISHMENT),
+    R("swift.cryptokit.ed25519", ("swift",),
+      r'\bCurve25519\s*\.\s*Signing\s*\.',
+      resolve_named("ed25519"), "CryptoKit Ed25519", "", 0.9, purpose=P.SIGNATURE),
+    R("swift.cryptokit.x25519", ("swift",),
+      r'\bCurve25519\s*\.\s*KeyAgreement\s*\.',
+      resolve_named("x25519"), "CryptoKit X25519", "", 0.9, purpose=P.KEY_ESTABLISHMENT),
+    R("swift.cryptokit.mlkem", ("swift",),
+      r'\bMLKEM(?P<n>768|1024)\b',
+      _resolve_suffix_size("ml-kem-"), "CryptoKit ML-KEM",
+      "Evidence of an already-migrated code path.", 0.85, purpose=P.KEY_ESTABLISHMENT),
+    R("swift.cryptokit.mldsa", ("swift",),
+      r'\bMLDSA(?P<n>65|87)\b',
+      _resolve_suffix_size("ml-dsa-"), "CryptoKit ML-DSA",
+      "Evidence of an already-migrated code path.", 0.85, purpose=P.SIGNATURE),
+    R("swift.commoncrypto.digest", ("swift",),
+      r'\bCC_(?P<transform>MD5|SHA1|SHA224|SHA256|SHA384|SHA512)\s*\(',
+      resolve_capture, "CommonCrypto digest", "", 0.9, purpose=P.HASHING),
+    R("swift.commoncrypto.cipher", ("swift",),
+      r'\bkCCAlgorithm(?P<transform>AES128|AES|3DES|DES|RC4|RC2|Blowfish|CAST)\b',
+      lambda m: {"algorithm": {"AES128": "aes", "AES": "aes"}.get(
+          m.group("transform"), _norm_alg(m.group("transform"))), "context": m.group(0)},
+      "CommonCrypto cipher",
+      "kCCAlgorithmAES128 names the 128-bit block, not the key size.", 0.9,
+      purpose=P.ENCRYPTION),
+    R("swift.commoncrypto.ecb", ("swift",),
+      r'\bkCCOptionECBMode\b',
+      lambda m: {"algorithm": "unknown", "mode": "ecb", "context": m.group(0)},
+      "ECB mode of operation",
+      "ECB leaks plaintext structure; a defect regardless of key size.", 0.85,
+      purpose=P.ENCRYPTION),
+    R("swift.security.rsa.sign", ("swift",),
+      r'\bkSecKeyAlgorithmRSASignature\w*',
+      lambda m: {"algorithm": "rsa", "context": m.group(0),
+                 "padding": "pss" if "PSS" in m.group(0) else "pkcs1v15"},
+      "Security framework RSA signature", "", 0.9, purpose=P.SIGNATURE),
+    R("swift.security.rsa.encrypt", ("swift",),
+      r'\bkSecKeyAlgorithmRSAEncryption\w*',
+      lambda m: {"algorithm": "rsa", "context": m.group(0),
+                 "padding": "oaep" if "OAEP" in m.group(0) else "pkcs1v15"},
+      "Security framework RSA encryption",
+      "Public-key encryption of a key. The replacement is a KEM-based construction.",
+      0.9, purpose=P.KEY_ESTABLISHMENT),
+    R("swift.security.ecdsa", ("swift",),
+      r'\bkSecKeyAlgorithmECDSASignature\w*',
+      resolve_named("ecdsa"), "Security framework ECDSA", "", 0.9, purpose=P.SIGNATURE),
+    R("swift.security.ecdh", ("swift",),
+      r'\bkSecKeyAlgorithmECDHKeyExchange\w*',
+      resolve_named("ecdh"), "Security framework ECDH", "", 0.9,
+      purpose=P.KEY_ESTABLISHMENT),
+)
+
 # ---- Cross-language: key material and dangerous constructs ---------------
 
 _add(
