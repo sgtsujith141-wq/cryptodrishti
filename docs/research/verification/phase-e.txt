@@ -1,0 +1,48 @@
+PHASE E - RELEASE VERIFICATION
+==============================================================================
+commit af782f6e0a93db9554ea35ca4ec64e850cbcdeca
+python 3.12.16  macOS-26.7.3-x86_64-i386-64bit
+
+PASS  schema initialised at current version
+      2
+PASS  CLI directory scan, CBOM 1.6 schema-valid
+      exit 0, specVersion 1.6, 68 components, problems []
+PASS  CLI directory scan, CBOM 1.7 schema-valid
+      exit 0, specVersion 1.7, 68 components, problems []
+PASS  directory scan reports a completeness state
+      COMPLETE
+PASS  CLI container image scan
+      exit 0, 14 components, 14 with layer provenance
+PASS  directory and container scans made no outbound connection
+      []
+PASS  console page served
+      HTTP 200, 137060 bytes
+PASS  console asset app.js
+      HTTP 200, 74941 bytes
+PASS  console asset style.css
+      HTTP 200, 40923 bytes
+PASS  health endpoint
+PASS  saved scans listed
+      3 scans
+PASS  scan pagination
+      total 68, page 10
+PASS  API exposes completeness
+      COMPLETE
+PASS  API CBOM 1.6 validates
+      {'valid': True, 'spec_version': '1.6', 'problems': []}
+PASS  API CBOM 1.7 validates
+      {'valid': True, 'spec_version': '1.7', 'problems': []}
+PASS  HTML report renders with a scoped completeness statement
+      HTTP 200, 382319 bytes
+PASS  Q-Day rescoring persists
+      51 scores changed; CBOM Q-Day property 2028
+PASS  operator override applied to the stored scan and on reload
+      {'value': 7.5, 'provenance': 'operator', 'provenance_label': 'Operator-supplied', 'source': 'set for this asset by the operator'}
+PASS  differential scan of two saved scans
+      {'added': 0, 'removed': 0, 'not_observed': 0, 'changed': 0, 'unchanged': 68, 'risk_changed': 51}
+PASS  console and API made no outbound connection
+      []
+PASS  unreachable endpoint makes the scan PARTIAL, not COMPLETE
+      PARTIAL: ['1 endpoint(s) did not complete a TLS handshake: 127.0.0.1:60972']
+
+21/21 checks passed

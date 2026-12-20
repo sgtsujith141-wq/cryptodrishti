@@ -1,0 +1,14 @@
+FRESH INSTALL at af782f6e0a93db9554ea35ca4ec64e850cbcdeca
+$ uv venv -p 3.12 <venv> && uv pip install --only-binary cryptography '.[zstd]'
+exit 0
+$ cryptodrishti version
+CryptoDrishti 0.9.1
+$ cryptodrishti scan t --save --cbom out.json --cbom-version 1.7
+====================================================================
+  completeness       COMPLETE
+  sensors run        source, dependency, certificate, config, binary
+$ cryptodrishti scans
+  aae2e04f3f2f  COMPLETE       1 assets  t  (<path>)
+$ python -I -c 'schema checksums + zstd backend'
+schema checksum problems: []
+zstd backend: zstandard
