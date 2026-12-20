@@ -179,6 +179,195 @@ def _symbols_from_strtab(blob: bytes) -> set[str]:
 
 
 # --------------------------------------------------------------------------
+# Mach-O (audit C2)
+#
+# The symbol string table named by LC_SYMTAB is read directly, as .strtab is
+# for ELF. Universal ("fat") files are walked slice by slice. Every count and
+# offset is bounded by the bytes actually present; malformed input yields an
+# empty result, never an exception.
+# --------------------------------------------------------------------------
+
+_LC_SYMTAB = 0x2
+_MAX_LOAD_COMMANDS = 4096
+_MAX_FAT_ARCHS = 30          # Java class files share 0xcafebabe; their
+                             # "count" is the class version, always >= 45.
+
+
+def _macho_thin_strtab(data: bytes, base: int, end: int) -> Optional[bytes]:
+    head = data[base:base + 4]
+    if head in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf"):
+        bo = ">"
+    elif head in (b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"):
+        bo = "<"
+    else:
+        return None
+    is64 = head in (b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe")
+    ncmds, sizeofcmds = struct.unpack_from(bo + "II", data, base + 16)
+    if ncmds > _MAX_LOAD_COMMANDS:
+        return None
+    off = base + (32 if is64 else 28)
+    limit = min(end, off + sizeofcmds)
+    for _ in range(ncmds):
+        if off + 8 > limit:
+            return None
+        cmd, cmdsize = struct.unpack_from(bo + "II", data, off)
+        if cmdsize < 8:
+            return None
+        if cmd == _LC_SYMTAB and off + 24 <= limit:
+            _symoff, _nsyms, stroff, strsize = struct.unpack_from(bo + "IIII", data, off + 8)
+            start = base + stroff
+            if stroff and strsize and start + strsize <= end:
+                return data[start:start + strsize]
+            return None
+        off += cmdsize
+    return None
+
+
+def _macho_string_tables(data: bytes) -> list[bytes]:
+    try:
+        if data[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+            is64 = data[3] == 0xBF
+            nfat, = struct.unpack_from(">I", data, 4)
+            if not 0 < nfat <= _MAX_FAT_ARCHS:
+                return []
+            out = []
+            entry = 32 if is64 else 20
+            for i in range(nfat):
+                at = 8 + i * entry
+                if is64:
+                    off, size = struct.unpack_from(">QQ", data, at + 8)
+                else:
+                    off, size = struct.unpack_from(">II", data, at + 8)
+                if off + size > len(data) or size < 32:
+                    continue
+                blob = _macho_thin_strtab(data, off, off + size)
+                if blob:
+                    out.append(blob)
+            return out
+        blob = _macho_thin_strtab(data, 0, len(data))
+        return [blob] if blob else []
+    except (struct.error, IndexError, ValueError, OverflowError):
+        return []
+
+
+def _macho_symbols(data: bytes) -> set[str]:
+    out: set[str] = set()
+    for blob in _macho_string_tables(data):
+        for name in _symbols_from_strtab(blob):
+            # C symbols carry one leading underscore in Mach-O.
+            out.add(name[1:] if name.startswith("_") else name)
+    return out
+
+
+# --------------------------------------------------------------------------
+# PE / COFF (audit C2)
+#
+# Imported names (the import directory's hint/name entries) and exported
+# names (the export directory). An import is genuine linkage: the loader
+# resolves it. Delay-load imports are not read; see LIMITATIONS.md.
+# --------------------------------------------------------------------------
+
+_MAX_PE_SECTIONS = 96
+_MAX_PE_DLLS = 4096
+_MAX_PE_NAMES = 200_000
+
+
+def _cstr(data: bytes, off: int, cap: int = 256) -> str:
+    if not 0 <= off < len(data):
+        return ""
+    nul = data.find(b"\0", off, off + cap)
+    if nul < 0:
+        return ""
+    return data[off:nul].decode("ascii", "ignore")
+
+
+def _pe_symbols(data: bytes) -> set[str]:
+    try:
+        if not data.startswith(PE_MAGIC) or len(data) < 0x40:
+            return set()
+        lfanew, = struct.unpack_from("<I", data, 0x3C)
+        if data[lfanew:lfanew + 4] != b"PE\0\0":
+            return set()
+        coff = lfanew + 4
+        nsect, = struct.unpack_from("<H", data, coff + 2)
+        opt_size, = struct.unpack_from("<H", data, coff + 16)
+        opt = coff + 20
+        magic, = struct.unpack_from("<H", data, opt)
+        if magic == 0x10B:
+            pe64, dd = False, opt + 96
+        elif magic == 0x20B:
+            pe64, dd = True, opt + 112
+        else:
+            return set()
+        if nsect > _MAX_PE_SECTIONS:
+            return set()
+        sections = []
+        st = opt + opt_size
+        for i in range(nsect):
+            o = st + i * 40
+            vsize, vaddr, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
+            sections.append((vaddr, max(vsize, rawsize), rawptr, rawsize))
+
+        def rva(r: int) -> int:
+            for vaddr, span, rawptr, rawsize in sections:
+                if vaddr <= r < vaddr + span:
+                    off = rawptr + (r - vaddr)
+                    return off if off < len(data) and r - vaddr < rawsize else -1
+            return -1
+
+        names: set[str] = set()
+        exp_rva, _ = struct.unpack_from("<II", data, dd)
+        imp_rva, _ = struct.unpack_from("<II", data, dd + 8)
+
+        # Imports.
+        d = rva(imp_rva) if imp_rva else -1
+        for _ in range(_MAX_PE_DLLS if d >= 0 else 0):
+            oft, _ts, _fw, name_rva, ft = struct.unpack_from("<IIIII", data, d)
+            if not (oft or name_rva or ft):
+                break
+            t = rva(oft or ft)
+            step, high = (8, 1 << 63) if pe64 else (4, 1 << 31)
+            while t >= 0 and len(names) < _MAX_PE_NAMES:
+                entry, = struct.unpack_from("<Q" if pe64 else "<I", data, t)
+                if not entry:
+                    break
+                if not entry & high:                 # by name, not ordinal
+                    n = _cstr(data, rva(entry & 0x7FFFFFFF) + 2)
+                    if n:
+                        names.add(n)
+                t += step
+            d += 20
+
+        # Exports.
+        e = rva(exp_rva) if exp_rva else -1
+        if e >= 0:
+            count, names_rva = struct.unpack_from("<I", data, e + 24)[0], \
+                struct.unpack_from("<I", data, e + 32)[0]
+            arr = rva(names_rva)
+            for i in range(min(count, _MAX_PE_NAMES) if arr >= 0 else 0):
+                n = _cstr(data, rva(struct.unpack_from("<I", data, arr + 4 * i)[0]))
+                if n:
+                    names.add(n)
+        return names
+    except (struct.error, IndexError, ValueError, OverflowError):
+        return set()
+
+
+def _symbol_table_names(data: bytes, kind: str) -> tuple[set[str], str]:
+    """Names from the format's real symbol tables, and where they came from."""
+    if kind == "elf":
+        names: set[str] = set()
+        for _, blob in _elf_string_sections(data):
+            names |= _symbols_from_strtab(blob)
+        return names, "ELF symbol string table"
+    if kind == "macho":
+        return _macho_symbols(data), "Mach-O symbol table (LC_SYMTAB)"
+    if kind == "pe":
+        return _pe_symbols(data), "PE import and export tables"
+    return set(), ""
+
+
+# --------------------------------------------------------------------------
 # Scanning one binary
 # --------------------------------------------------------------------------
 
@@ -217,13 +406,11 @@ def analyse_bytes(data: bytes, rel: str, kind: str) -> list[Finding]:
     # prove they came from a symbol table, so both the technique and the
     # confidence are reported differently. Overstating this would be the
     # easiest thing in the world and the first thing a reviewer would catch.
-    symbol_names: set[str] = set()
+    # A table that was read but names no crypto routine is itself evidence:
+    # it is not a reason to fall back to the weaker string search.
+    symbol_names, table = _symbol_table_names(data, kind)
     technique = TECH_BINARY_SYMBOL
     conf_scale = 1.0
-
-    if kind == "elf":
-        for _, blob in _elf_string_sections(data):
-            symbol_names |= _symbols_from_strtab(blob)
 
     if not symbol_names:
         technique = TECH_BINARY_STRING
@@ -233,7 +420,7 @@ def analyse_bytes(data: bytes, rel: str, kind: str) -> list[Finding]:
             if token in rb.SYMBOLS:
                 symbol_names.add(token)
 
-    origin = ("ELF dynamic symbol table" if technique == TECH_BINARY_SYMBOL
+    origin = (table if technique == TECH_BINARY_SYMBOL
               else f"{kind} printable strings")
 
     for sym in sorted(symbol_names):
@@ -244,12 +431,12 @@ def analyse_bytes(data: bytes, rel: str, kind: str) -> list[Finding]:
         findings.append(Finding(
             algorithm=alg, asset_type=ASSET_ALGORITHM, scanner=SCANNER,
             title=f"{label} via linked symbol",
-            detail=("Recovered from the ELF dynamic symbol table, so this binary "
-                    "genuinely calls the routine rather than merely mentioning it."
+            detail=(f"Recovered from the {table}, so the binary references "
+                    "the routine by symbol rather than merely mentioning it."
                     if technique == TECH_BINARY_SYMBOL else
-                    "Recovered from printable strings. This format's symbol table is "
-                    "not parsed, so the name could in principle appear without the "
-                    "routine being called. Reported at reduced confidence."),
+                    "Recovered from printable strings: no symbol table naming it "
+                    "could be read, so the name could in principle appear without "
+                    "the routine being called. Reported at reduced confidence."),
             rule_id="bin.symbol",
             purpose=rb.SYMBOL_PURPOSE.get(sym) or K.default_purpose(alg),
             purpose_evidence=(
