@@ -47,13 +47,10 @@ def test_checkout_keeps_its_data_directory():
     assert config.IS_CHECKOUT
 
 
-def test_preflight_makes_no_outbound_connection(monkeypatch):
-    """The demo self-test must not contact third-party hosts (A-33)."""
-    import socket
+def test_preflight_has_no_outbound_connection_code():
+    """The demo self-test must not contact third-party hosts (A-33). Its only
+    network use is HTTP to the console URL the operator passes it."""
     import app.preflight as pf
     src = Path(pf.__file__).read_text()
-    assert "create_connection" not in src and "google" not in src
-    calls = []
-    monkeypatch.setattr(socket, "create_connection",
-                        lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(OSError()))
-    assert calls == []
+    assert "create_connection" not in src and "socket" not in src
+    assert "google" not in src
