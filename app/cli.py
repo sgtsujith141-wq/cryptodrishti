@@ -100,6 +100,22 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 3 if completeness.state_of(stats) == completeness.FAILED else 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Serve the console. Refuses a non-loopback bind without CD_TOKEN."""
+    from . import auth
+    try:
+        auth.check_binding(args.host)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    import uvicorn
+    print(f"  {config.PRODUCT_NAME} console on http://{args.host}:{args.port}")
+    uvicorn.run("app.api:app", host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cryptodrishti")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -128,9 +144,22 @@ def main(argv: list[str] | None = None) -> int:
                    help="CycloneDX specification version to emit")
     s.set_defaults(func=cmd_scan)
 
+    v = sub.add_parser("serve", help="start the web console (same as run.py)")
+    v.add_argument("--host", default=config.HOST)
+    v.add_argument("--port", type=int, default=config.PORT)
+    v.set_defaults(func=cmd_serve)
+
+    sub.add_parser("version", help="print the version").set_defaults(
+        func=lambda a: print(f"{config.PRODUCT_NAME} {config.PRODUCT_VERSION}") or 0)
+
     args = parser.parse_args(argv)
     return args.func(args)
 
 
 if __name__ == "__main__":
+    sys.exit(main())
+
+
+def _entry() -> None:
+    """Console-script entry point installed as `cryptodrishti`."""
     sys.exit(main())

@@ -55,7 +55,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Scan this repository and emit a CBOM
-        run: python -m app.cli scan app --cbom cbom.json
+        run: python -m app.cli scan app --cbom cbom.json --time-budget 300
 
       - name: Validate the CBOM against the official CycloneDX schema
         run: |
@@ -68,6 +68,16 @@ jobs:
           assert doc["specVersion"] == "1.6", doc.get("specVersion")
 
           failed = False
+
+          # The CLI runs the full pipeline (audit A-01), so the document must
+          # carry a completeness state, and a scan of this repository must not
+          # be FAILED.
+          props = {p["name"]: p["value"] for p in doc["metadata"].get("properties", [])}
+          state = props.get("scan:completeness")
+          print("scan completeness:", state)
+          if state not in ("COMPLETE", "PARTIAL"):
+              print("unexpected completeness state:", state)
+              failed = True
 
           valid, problems = cbom.validate(doc)
           if not valid:

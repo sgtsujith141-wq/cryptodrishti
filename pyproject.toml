@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cryptodrishti"
+version = "0.9.1"
+description = "Evidence-aware cryptographic discovery and post-quantum migration assessment"
+readme = "README.md"
+requires-python = ">=3.11"
+# Mirrors requirements.txt. Versions are not pinned here; the dependency set a
+# result was produced with is recorded per experiment (docs/research/REPRODUCIBILITY.md).
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "cryptography",
+    "pydantic",
+    "jsonschema",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "httpx"]
+
+[project.scripts]
+cryptodrishti = "app.cli:_entry"
+
+[tool.setuptools]
+# The import package is `app`, kept for compatibility with run.py, the tests
+# and existing documentation. A rename is deferred (FEATURE_STATUS.md).
+packages = ["app", "app.engine", "app.knowledge", "app.scanners"]
+
+[tool.setuptools.package-data]
+app = ["web/*", "schemas/cyclonedx/*"]

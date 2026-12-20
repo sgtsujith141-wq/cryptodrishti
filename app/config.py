@@ -16,7 +16,7 @@ from pathlib import Path
 
 PRODUCT_NAME = "CryptoDrishti"
 PRODUCT_TAGLINE = "Cryptographic discovery and quantum risk analysis"
-PRODUCT_VERSION = "0.9.0"
+PRODUCT_VERSION = "0.9.1"
 VENDOR = "SIH 2026 / SIH26164"
 
 # Problem statement context, surfaced in the UI footer and the CBOM metadata.
@@ -30,7 +30,13 @@ PS_ORG = "National Technical Research Organisation (NTRO)"
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT / "app"
 WEB_DIR = APP_DIR / "web"
-DATA_DIR = ROOT / "data"
+# A source checkout keeps its database under data/, as it always has. An
+# installed package (pip install .) lives in site-packages, which is no place
+# for a database, so it uses a per-user directory instead. CD_DATA_DIR wins.
+IS_CHECKOUT = (ROOT / "run.py").exists()
+DATA_DIR = Path(os.environ.get("CD_DATA_DIR") or (
+    ROOT / "data" if IS_CHECKOUT
+    else Path.home() / ".local" / "share" / "cryptodrishti"))
 DEMO_DIR = ROOT / "demo"
 TARGETS_DIR = DEMO_DIR / "targets"
 
@@ -110,4 +116,6 @@ PORT = int(os.environ.get("CD_PORT", 8000))
 def ensure_dirs() -> None:
     """Create the writable directories the app needs. Safe to call repeatedly."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    TARGETS_DIR.mkdir(parents=True, exist_ok=True)
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    if IS_CHECKOUT:
+        TARGETS_DIR.mkdir(parents=True, exist_ok=True)
