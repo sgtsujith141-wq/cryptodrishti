@@ -580,13 +580,26 @@ def _recommend_protocol(alg=None) -> Recommendation:
                     "or deploy RFC 8784 PPKs as an interim measure."),
             hybrid=True, effort="medium", confidence=0.75,
         )
+    key = getattr(alg, "key", "")
+    if key == "tls1.3":
+        action = ("Enable the hybrid group X25519MLKEM768 and prefer it in the "
+                  "group list. TLS 1.3 is the only version these groups are "
+                  "defined for, so nothing else about the version needs to change.")
+    else:
+        # RFC 10024 defines the hybrid groups for TLS 1.3 only. Advice that
+        # enables them on a configuration that also allows 1.2 must say that
+        # 1.2 connections stay classical, or it overstates the protection.
+        action = ("Enable TLS 1.3 and prefer the hybrid group X25519MLKEM768; the "
+                  "hybrid groups are defined for TLS 1.3 only (RFC 10024), so any "
+                  "connection still negotiated over TLS 1.2 keeps a classical key "
+                  "exchange. Disable TLS 1.0 and 1.1, and plan the removal of 1.2 "
+                  "where clients allow it.")
     return Recommendation(
         target="x25519-ml-kem-768", target_name="Hybrid PQC key exchange",
         rationale=("The protocol version is not the issue -- the negotiated key "
                    "exchange group is. TLS 1.3 with a classical group is still "
                    "Shor-broken; with an RFC 10024 hybrid group it is not."),
-        action=("Enable hybrid PQC groups and prefer them in the group list; disable "
-                "TLS versions below 1.2."),
+        action=action,
         hybrid=True,
         library_support=LIBRARY_SUPPORT["hybrid"], effort="low",
     )

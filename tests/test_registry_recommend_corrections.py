@@ -199,3 +199,14 @@ def test_draft_target_warns_under_fips_constraint():
     f = F("ecdsa-p-256")
     rec = enrich(f, recommend(f, PROFILE_CONSTRAINED), ["fips-required"])
     assert any("FIPS" in w for w in rec.constraint_warnings)
+
+
+def test_tls_advice_says_hybrid_groups_need_tls13():
+    """RFC 10024's groups are TLS 1.3 only; advice on an older version must say
+    that 1.2 connections stay classical rather than imply they are protected."""
+    from app.engine import recommend as R
+    from app.knowledge import algorithms as K
+    old = R._recommend_protocol(K.get("tls1.2")).action
+    assert "TLS 1.3" in old and "classical" in old
+    new = R._recommend_protocol(K.get("tls1.3")).action
+    assert "X25519MLKEM768" in new and "classical" not in new
