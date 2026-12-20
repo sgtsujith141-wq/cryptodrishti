@@ -10,7 +10,6 @@ Checks are ordered by how badly they break the demonstration.
 from __future__ import annotations
 
 import json
-import socket
 import sys
 import time
 import urllib.error
@@ -271,17 +270,16 @@ def run(base: str = "", demo_only: bool = False) -> int:
                 f"{f} ({f.stat().st_size:,} bytes)" if f.is_file() else f"missing: {f}")
 
     # ---- 8. Optional: network sensor ------------------------------------
-    try:
-        socket.create_connection(("www.google.com", 443), timeout=3).close()
-        from .scanners import network
-        b = network.openssl_bin()
-        rep.add(OK if b else WARN, "Live PQC probing available",
-                f"using {b}" if b else
-                "no OpenSSL 3.5+ found; the hybrid-PQC beat will report 'not determined'")
-    except OSError:
-        rep.add(WARN, "Network offline",
-                "Expected if you have already pulled the cable. The demo does not "
-                "need network -- only the live-endpoint beat does.")
+    #
+    # This used to open a connection to a third-party host to find out
+    # whether the machine was online. The self-test now makes no outbound
+    # connection at all (audit A-33): only an operator-authorised endpoint
+    # scan may leave the machine. Local capability is what it can check.
+    from .scanners import network
+    b = network.openssl_bin()
+    rep.add(OK if b else WARN, "Live PQC probing available",
+            f"using {b}; network reachability is not tested" if b else
+            "no OpenSSL 3.5+ found; the hybrid-PQC beat will report 'not determined'")
 
     # ---- verdict ---------------------------------------------------------
     print()

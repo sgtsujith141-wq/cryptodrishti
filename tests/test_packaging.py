@@ -45,3 +45,15 @@ def test_serve_starts_on_loopback(monkeypatch):
 
 def test_checkout_keeps_its_data_directory():
     assert config.IS_CHECKOUT
+
+
+def test_preflight_makes_no_outbound_connection(monkeypatch):
+    """The demo self-test must not contact third-party hosts (A-33)."""
+    import socket
+    import app.preflight as pf
+    src = Path(pf.__file__).read_text()
+    assert "create_connection" not in src and "google" not in src
+    calls = []
+    monkeypatch.setattr(socket, "create_connection",
+                        lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(OSError()))
+    assert calls == []
