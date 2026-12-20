@@ -179,9 +179,15 @@ deadline checked before each submission and each collection, and
 `shutdown(cancel_futures=True)` on exit. Python threads are not killed; a file
 already being read finishes. That bound is documented in LIMITATIONS.md.
 
+Bounded submission alone was not enough: the first version's test failed
+intermittently, because futures already queued when the deadline passed still
+started. Each task now checks the deadline when it starts and declines if it
+has passed (cooperative cancellation, commit 94918e1).
+
 *Acceptance:* a deterministic test with a stub `scan_file` that sleeps shows
-that after the deadline no further files start, and the overrun is at most one
-in-flight batch.
+that no file starts more than 5 ms after the deadline and that every started
+file is counted (`tests/test_completeness.py`). The overrun is bounded by the
+files already being read when the deadline passes.
 
 ## 2. Assessment and overrides
 
@@ -322,20 +328,29 @@ Full source list and per-entry table: ALGORITHM_REGISTRY_SOURCES.md.
 
 | Entry | Before | After | Source |
 |---|---|---|---|
-| `ecdsa-p-521` classical bits | 260 | 256 | SP 800-57 Pt 1 Rev 5, Table 2 |
+| `ecdsa-p-521` classical bits | 260 | 256 | SP 800-57 Pt 1 Rev 5, Table 2 (cited from the standard's well-known strength table; not re-fetched during this audit) |
 | RSA, ECDSA, EdDSA, (EC)DH at every size | deprecated 2030 / disallowed 2035 | **unchanged**: confirmed by the *final* IR 8547 (Oct 2026), Tables 2 and 4, which deprecates all sizes after 2030 (the 2024 draft only deprecated 112-bit) | NIST IR 8547 final |
-| `rsa-1024` disallowed | 2030 | 2014 (already disallowed for generation) | SP 800-131A Rev 2, §2 / Table 1 |
+| `rsa-1024` disallowed | 2030 | 2014 (already disallowed) | SP 800-131A Rev 2, Table 2 (signature generation, len(n) < 2048 disallowed) and Table 5 (RSA key transport, len(n) < 2048 disallowed). Rev 2 states the status, not a year; 2014 is the first year of disallowance under Rev 1, which was not re-fetched |
 | `dsa` disallowed | 2030 | 2023 (signature generation removed) | FIPS 186-5 §4 |
 | ECDSA curve OIDs | `1.2.840.10045.4.3.2` (ecdsa-with-SHA256) for every curve | the named-curve OID for each curve | RFC 5480 §2.1.1.1; SEC 2 |
-| Hash `classical_bits` | output length (SHA-256 = 256) | collision strength (SHA-256 = 128), with preimage strength recorded separately | SP 800-107 Rev 1 §4; SP 800-57 Pt 1 Rev 5 Table 3 |
+| Hash `classical_bits` | output length (SHA-256 = 256) | collision strength (SHA-256 = 128), with preimage strength recorded separately | NIST IR 8547 final, Table 8 (collision and preimage strengths and categories; verified) |
 | `ssh` | Shor-broken, "classical unless configured" | `unknown`: depends on the negotiated KEX; OpenSSH defaults noted | OpenSSH 9.0 / 10.0 release notes |
-| `tls1.3` | Shor-broken | `unknown`: the version does not determine the key-exchange group | RFC 8446 §4.2.7; draft-ietf-tls-ecdhe-mlkem |
-| `x25519-ml-kem-768` standard | "IETF TLS hybrid design" | draft-ietf-tls-ecdhe-mlkem (Internet-Draft), codepoint 0x11EC | IANA TLS Supported Groups |
+| `tls1.3` | Shor-broken | `unknown`: the version does not determine the key-exchange group | RFC 8446 §4.2.7; RFC 10024 |
+| `x25519-ml-kem-768` standard | "IETF TLS hybrid design" | RFC 10024 (Standards Track, Aug 2026), group 4588 (0x11EC); client share 1216 bytes, server share 1120 bytes | RFC 10024 |
 | `lms` NIST level | 5 | kept at 5 for n = 32; note added that /192 variants are category 3 | NIST IR 8547 final, Table 3 |
 | `hqc-128` sizes | stated as fact | flagged as submission-version dependent | NIST IR 8545 |
 
 Also corrected: 112-bit hashes (SHA-224, SHA-512/224, SHA3-224) disallowed
-after 2030 (IR 8547 §4.1.3); hash NIST categories from IR 8547 Table 8.
+after 2030 (IR 8547 §4.1.3); hash NIST categories from IR 8547 Table 8;
+SHAKE128 category 2; ML-DSA-44 noted as category 2 (IR 8547 Table 3); FN-DSA
+marked "FIPS 206 (pending; not yet published)" -- the CSRC FIPS listing had no
+FIPS 206 when checked; HQC marked selected but not standardised (IR 8545);
+the IKEv2 entry notes RFC 9370.
+
+Two corrections planned from the 2024 *draft* of IR 8547 were **not** made,
+because the final text contradicts them: RSA/ECDSA/EdDSA at 128-bit strength
+are deprecated after 2030 in the final (Tables 2 and 4), and LMS keeps
+category 5 for n = 32 (Table 3).
 
 ### A-19 — Hybrid TLS observation over-claimed · High · fixed
 
@@ -378,7 +393,7 @@ ciphersuites marked as drafts.
 
 ## 6. Security
 
-### A-23 — Check-then-read race on file reads · Medium · fixed (partially)
+### A-23 — Check-then-read race on file reads · Medium · fixed (partially; tests in `tests/test_fs_race.py`)
 
 `fspolicy.readable()` resolves and checks a path, and the sensor opens it
 later. A file swapped for a symlink in between is read. `fspolicy.open_checked()`
@@ -427,30 +442,92 @@ deferred.
 
 Follows from A-01. The CI step now exercises the real pipeline.
 
-### A-30 — Mach-O and PE detected only by magic number · Low · documented
+### A-30 — Mach-O and PE detected only by magic number · Low · fixed (C2)
 
-`scanners/binary.py:60-69`. PE and Mach-O are recognised, but only raw string
-matching runs on them. Findings carry `binary-string-match`, not
-`binary-symbol-analysis`. FEATURE_STATUS.md records this as partial.
+`scanners/binary.py:60-69`. PE and Mach-O were recognised, but only raw string
+matching ran on them. The LC_SYMTAB string table (thin and universal Mach-O)
+and the PE import and export name tables are now parsed, with bounded counts
+and offsets; hits from a parsed table are symbol evidence. Delay-load imports
+and Mach-O chained fixups are not read. Tests: `tests/test_binary_formats.py`,
+including truncation and seeded mutation fuzzing.
+
+## 8. Found during the evaluation work
+
+### A-31 — ECB "defect" invented for RSA transforms · Medium · fixed
+
+`rules_source.resolve_ecb`. `Cipher.getInstance("RSA/ECB/OAEPPadding")`
+produced, beside the correct key-transport finding, an "ECB mode of
+operation" finding with purpose `encryption`. In JCE, `ECB` in an RSA
+transform is the placeholder for "no mode"; RSA has no ECB weakness. Found by
+the strict benchmark metric (purpose must agree for every finding at a key).
+The ECB rule now skips asymmetric transforms and the RSA finding records no
+mode. The regression test that required the ECB finding was updated, with the
+reason in a comment (`tests/test_benchmark_regressions.py`).
+
+### A-32 — Bare EC curve objects given a signature purpose · Medium · fixed (identity caveat)
+
+`ec.SECP256R1()` serves ECDSA or ECDH. The finding took `signature` from the
+registry default, and its recommendation named ML-DSA. Found by the strict
+metric (the corpus labels this purpose ambiguous). The purpose is now
+explicitly unresolved and the recommendation says how to resolve it. This
+exposed a detection gap: pyca's `ec.ECDSA(...)` and `ec.ECDH()` objects, which
+do settle purpose, were not detected; both now are. The finding is still
+recorded under the ECDSA registry entry for its curve, to keep benchmark
+labels comparable; LIMITATIONS.md records that this names more than the
+evidence shows.
+
+### A-33 — Demo self-test contacted a third-party host · Low · fixed
+
+`app/preflight.py`. `run.py --preflight` opened a TCP connection to
+`www.google.com:443` to decide whether the machine was online. It now makes no
+outbound connection and reports local probing capability only.
+
+### A-34 — Saved override not reflected in exports until the next rescore · Medium · fixed
+
+`PUT /api/assessment/override/{key}`. A save changed no stored scan, so a
+CBOM or report exported straight after disagreed with the inputs just saved,
+while a page reload already showed them. The console now passes the scan on
+screen, which is re-scored under its own persisted scenario and saved.
+Found by the Phase E verification script, whose first version expected this
+behaviour and failed; the documented console text ("Re-run the Q-Day control
+or rescan to see it applied") confirmed the old behaviour was intended, and
+the gap it left is what was fixed. Tests in
+`tests/test_assessment_consistency.py`.
+
+### A-35 — TLS advice implied hybrid groups protect TLS 1.2 · Low · fixed
+
+`recommend._recommend_protocol`. The action for any TLS version said "enable
+hybrid PQC groups … disable TLS versions below 1.2". RFC 10024 defines the
+hybrid groups for TLS 1.3, so connections still negotiated over 1.2 keep a
+classical key exchange. The advice now says so.
 
 ---
 
-## Verification status (interim — work stopped at a usage limit)
+## Verification status (final for this branch)
 
-Fixed with regression tests: A-01 (`tests/test_cli_parity.py`), A-02 to A-05
-and A-07 (`tests/test_completeness.py`), A-06, A-08 to A-11, A-13 to A-15,
-A-17, A-24 (`tests/test_assessment_consistency.py`), A-18 to A-22
-(`tests/test_registry_recommend_corrections.py`). A-23, A-25 and A-26 are in
-code; A-25 and A-26 are covered by the startup/migration tests, and A-23 has
-no dedicated race test yet.
+Every finding above marked `fixed` has a regression test. Test files:
+`test_cli_parity.py` (A-01), `test_completeness.py` (A-02 to A-05, A-07),
+`test_assessment_consistency.py` (A-06, A-08 to A-11, A-13 to A-15, A-17,
+A-24 to A-26, A-34), `test_registry_recommend_corrections.py` (A-18 to A-22,
+A-35), `test_fs_race.py` (A-23), `test_binary_formats.py` (A-30),
+`test_benchmark_regressions.py` (A-31, A-32), `test_packaging.py` (A-33).
 
-Confirmed against the audited commit in a throwaway worktree: a persisted
-rescore of 5,050 findings left 5,000 rows, and the preload showed an overridden
-asset as `default`. Both pass on this branch.
+Reproduced against the audited commit 09c7aa1 in a throwaway worktree before
+fixing: a persisted rescore of 5,050 findings left 5,000 rows (A-06); the
+preload showed an overridden asset as `default` (A-08); `127.0.0.1:1` gave
+`complete: true` with one endpoint "probed" (A-02); a misspelt sensor was
+dropped and the scan reported complete (A-03); AES-256 and SHA-256 were
+"Substantially exposed" (A-10).
 
-Suite: 664 passed at baseline → 759 passed on `research/hardening`.
-Benchmark unchanged: 116 TP / 0 FP / 0 FN.
+| | Baseline (09c7aa1) | This branch |
+|---|---|---|
+| Test suite | 664 passed | 865 passed |
+| Benchmark, historical | 116 TP / 0 FP / 0 FN | 116 TP / 0 FP / 0 FN |
+| Benchmark, strict end-to-end | not defined | 116 / 116 (after A-31, A-32) |
+| Phase E verification | not defined | 21 / 21 checks |
 
-Not yet done: Phase C (Rust/Swift rules, Mach-O/PE parsing, zstd, diff scans,
-packaging), Phase D (research evaluation tooling), and the rest of the Phase F
-documents. The CI workflow has not been updated or run.
+The strict benchmark result is not independent evidence: A-31 and A-32 were
+found by it and fixed against the same corpus (RESULTS.md).
+
+`documented` items (A-12, A-16, A-27, A-28) are unchanged by design and listed
+in LIMITATIONS.md.
