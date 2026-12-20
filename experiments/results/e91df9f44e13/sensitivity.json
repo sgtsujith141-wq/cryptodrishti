@@ -1,0 +1,252 @@
+{
+  "caveat": "Scenarios are illustrative brackets around the default, not forecasts. Synthetic corpus; measures this corpus only.",
+  "experiment": "4 - risk model sensitivity",
+  "findings": 82,
+  "provenance": {
+    "assessment_date": "2026-12-20",
+    "benchmark_corpus": {
+      "files": 12,
+      "sha256": "6d60fdd3a515907b0d9e401c07b8e91f449cc13252ef714893a2c70a8b1920f3"
+    },
+    "benchmark_generator_sha256": "14c3c224f7820247641f99e55a8bf920934b8ba0187b641018327327e37c3e3e",
+    "benchmark_manifest_sha256": "bc3bf93c57718eb6e45c463b26d4387ea67f6e894a78941e24221b0eeb9d8ed0",
+    "commit": "e91df9f44e13ecbd886f91581e27c1768446860d",
+    "dirty_paths": [],
+    "packages": {
+      "cryptography": "48.0.1",
+      "fastapi": "0.168.3",
+      "jsonschema": "4.26.0",
+      "pydantic": "2.14.4",
+      "uvicorn": "0.58.0",
+      "zstandard": "0.26.0"
+    },
+    "platform": "macOS-26.7.3-x86_64-i386-64bit",
+    "python": "3.12.16",
+    "tree_dirty": false
+  },
+  "results": {
+    "baseline": {
+      "findings_with_exposure_model": 62,
+      "kendall_tau_b": 1.0,
+      "mean_probability_exposed": 0.7933,
+      "migration_scale": 1.0,
+      "qday": [
+        2030,
+        2034,
+        2044
+      ],
+      "sensitivity": "confidential",
+      "severity_band_changes": 0,
+      "severity_distribution": {
+        "critical": 13,
+        "high": 22,
+        "low": 34,
+        "medium": 13
+      },
+      "top10_overlap": 1.0
+    },
+    "migration_scale": {
+      "0.5": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.997,
+        "mean_probability_exposed": 0.7265,
+        "severity_band_changes": 1,
+        "severity_distribution": {
+          "critical": 12,
+          "high": 23,
+          "low": 34,
+          "medium": 13
+        },
+        "top10_overlap": 1.0
+      },
+      "1.0": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 1.0,
+        "mean_probability_exposed": 0.7933,
+        "severity_band_changes": 0,
+        "severity_distribution": {
+          "critical": 13,
+          "high": 22,
+          "low": 34,
+          "medium": 13
+        },
+        "top10_overlap": 1.0
+      },
+      "2.0": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9901,
+        "mean_probability_exposed": 0.8883,
+        "severity_band_changes": 5,
+        "severity_distribution": {
+          "critical": 16,
+          "high": 19,
+          "low": 32,
+          "medium": 15
+        },
+        "top10_overlap": 1.0
+      },
+      "4.0": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9871,
+        "mean_probability_exposed": 0.9616,
+        "severity_band_changes": 8,
+        "severity_distribution": {
+          "critical": 19,
+          "high": 16,
+          "low": 32,
+          "medium": 15
+        },
+        "top10_overlap": 1.0
+      }
+    },
+    "qday_mode": {
+      "2031": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9967,
+        "mean_probability_exposed": 0.841,
+        "severity_band_changes": 5,
+        "severity_distribution": {
+          "critical": 16,
+          "high": 19,
+          "low": 32,
+          "medium": 15
+        },
+        "top10_overlap": 1.0
+      },
+      "2034": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 1.0,
+        "mean_probability_exposed": 0.7933,
+        "severity_band_changes": 0,
+        "severity_distribution": {
+          "critical": 13,
+          "high": 22,
+          "low": 34,
+          "medium": 13
+        },
+        "top10_overlap": 1.0
+      },
+      "2037": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9824,
+        "mean_probability_exposed": 0.7047,
+        "severity_band_changes": 16,
+        "severity_distribution": {
+          "critical": 5,
+          "high": 24,
+          "low": 36,
+          "medium": 17
+        },
+        "top10_overlap": 0.9
+      },
+      "2040": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9862,
+        "mean_probability_exposed": 0.5422,
+        "severity_band_changes": 23,
+        "severity_distribution": {
+          "critical": 1,
+          "high": 26,
+          "low": 37,
+          "medium": 18
+        },
+        "top10_overlap": 1.0
+      }
+    },
+    "qday_scenario": {
+      "default": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 1.0,
+        "mean_probability_exposed": 0.7933,
+        "severity_band_changes": 0,
+        "severity_distribution": {
+          "critical": 13,
+          "high": 22,
+          "low": 34,
+          "medium": 13
+        },
+        "top10_overlap": 1.0
+      },
+      "early (2028/2031/2038)": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9967,
+        "mean_probability_exposed": 0.9993,
+        "severity_band_changes": 5,
+        "severity_distribution": {
+          "critical": 16,
+          "high": 19,
+          "low": 32,
+          "medium": 15
+        },
+        "top10_overlap": 1.0
+      },
+      "late (2033/2040/2055)": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9862,
+        "mean_probability_exposed": 0.2138,
+        "severity_band_changes": 23,
+        "severity_distribution": {
+          "critical": 1,
+          "high": 26,
+          "low": 37,
+          "medium": 18
+        },
+        "top10_overlap": 1.0
+      }
+    },
+    "sensitivity_tier": {
+      "confidential": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 1.0,
+        "mean_probability_exposed": 0.7933,
+        "severity_band_changes": 0,
+        "severity_distribution": {
+          "critical": 13,
+          "high": 22,
+          "low": 34,
+          "medium": 13
+        },
+        "top10_overlap": 1.0
+      },
+      "internal": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9773,
+        "mean_probability_exposed": 0.2485,
+        "severity_band_changes": 23,
+        "severity_distribution": {
+          "critical": 1,
+          "high": 26,
+          "low": 37,
+          "medium": 18
+        },
+        "top10_overlap": 0.9
+      },
+      "public": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9874,
+        "mean_probability_exposed": 0.0045,
+        "severity_band_changes": 24,
+        "severity_distribution": {
+          "critical": 1,
+          "high": 25,
+          "low": 37,
+          "medium": 19
+        },
+        "top10_overlap": 1.0
+      },
+      "restricted": {
+        "findings_with_exposure_model": 62,
+        "kendall_tau_b": 0.9915,
+        "mean_probability_exposed": 1.0,
+        "severity_band_changes": 17,
+        "severity_distribution": {
+          "critical": 23,
+          "high": 17,
+          "low": 32,
+          "medium": 10
+        },
+        "top10_overlap": 1.0
+      }
+    }
+  }
+}

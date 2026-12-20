@@ -1,0 +1,22 @@
+{
+  "assessment_date": "2026-12-20",
+  "benchmark_corpus": {
+    "files": 12,
+    "sha256": "6d60fdd3a515907b0d9e401c07b8e91f449cc13252ef714893a2c70a8b1920f3"
+  },
+  "benchmark_generator_sha256": "14c3c224f7820247641f99e55a8bf920934b8ba0187b641018327327e37c3e3e",
+  "benchmark_manifest_sha256": "bc3bf93c57718eb6e45c463b26d4387ea67f6e894a78941e24221b0eeb9d8ed0",
+  "commit": "e91df9f44e13ecbd886f91581e27c1768446860d",
+  "dirty_paths": [],
+  "packages": {
+    "cryptography": "48.0.1",
+    "fastapi": "0.168.3",
+    "jsonschema": "4.26.0",
+    "pydantic": "2.14.4",
+    "uvicorn": "0.58.0",
+    "zstandard": "0.26.0"
+  },
+  "platform": "macOS-26.7.3-x86_64-i386-64bit",
+  "python": "3.12.16",
+  "tree_dirty": false
+}

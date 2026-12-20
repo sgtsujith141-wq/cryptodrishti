@@ -1,0 +1,92 @@
+commit e91df9f44e13ecbd886f91581e27c1768446860d
+assessment date 2026-12-20   python 3.12.16
+corpus sha256 6d60fdd3a515907b0d9e401c07b8e91f449cc13252ef714893a2c70a8b1920f3
+manifest sha256 bc3bf93c57718eb6e45c463b26d4387ea67f6e894a78941e24221b0eeb9d8ed0
+
+CryptoDrishti detection benchmark
+========================================================================
+corpus manifest 1.2.0
+
+Synthetic fixtures. These numbers measure this corpus and nothing else. They are NOT an estimate of accuracy on real-world enterprise code, which this project has never measured.
+
+scanner           TP    FP    FN   precision    recall      F1
+------------------------------------------------------------------------
+binary             5     0     0       1.000     1.000   1.000
+certificate       10     0     0       1.000     1.000   1.000
+config            14     0     0       1.000     1.000   1.000
+container         14     0     0       1.000     1.000   1.000
+dependency        15     0     0       1.000     1.000   1.000
+source            58     0     0       1.000     1.000   1.000
+------------------------------------------------------------------------
+OVERALL          116     0     0       1.000     1.000   1.000
+
+purpose    114/114 correct  (1.000)
+           2 case(s) excluded as genuinely ambiguous
+assurance  116/116 correct  (1.000)
+
+false negatives: 0   false positives: 0   hits in negative files: 0
+
+NETWORK SENSOR (local loopback TLS, excluded from the metrics above)
+  negotiated TLS parameters depend on the local OpenSSL build, so they cannot carry a stable expected-results label
+    PASS  reported protocol versions
+    PASS  reported cipher suite separately
+    PASS  reported key exchange separately
+    PASS  certificate trust not assumed
+    observed  net.tlsversion   tls1.3               TLSv1.3 accepted
+    observed  net.tlsversion   tls1.2               TLSv1.2 accepted
+    observed  net.ciphersuite  unknown              Cipher suite negotiated: TLS_AES_256_GCM_SHA38
+    observed  net.pqgroup      unknown              Post-quantum support not determined
+    observed  net.cert         rsa-2048             Certificate presented by live endpoint
+
+STRICT METRICS (reported alongside, not instead of, the table above)
+------------------------------------------------------------------------
+  TP 116  FP 0  FN 0   precision 1.0  recall 1.0  F1 1.0
+  purpose (every finding agrees)             116/116  (1.0)
+  ambiguous purpose left unknown             2/2  (1.0)
+  assurance (every finding agrees)           116/116  (1.0)
+  end-to-end (found + purpose + assurance)   116/116  (1.0)
+
+EXPERIMENT 3 - ABLATION
+==============================================================================
+commit e91df9f44e13  date 2026-12-20  labelled findings 82
+
+    consist corr.unres no_chg action unres wrong   tau_b  top10 sev.chg
+A        46         13     20      1     0     0     1.0    1.0       0
+B        39         13     20      1     7     0  0.9355    0.6       5
+C        46         13     20      1     0     0  0.8663    0.8      16
+
+A: full pipeline
+   mean score by assurance: {'capability': 16.1, 'declared': 37.46, 'observed': 49.31, 'used': 44.12}
+B: call-site purpose removed (registry-implied purposes kept)
+   mean score by assurance: {'capability': 16.82, 'declared': 37.23, 'observed': 49.52, 'used': 44.53}
+C: assurance flattened (everything treated as 'used')
+   mean score by assurance: {'capability': 35.77, 'declared': 46.82, 'observed': 46.98, 'used': 44.12}
+
+Synthetic corpus labelled by the project's authors; measures this corpus only.
+
+EXPERIMENT 4 - SENSITIVITY
+==============================================================================
+commit e91df9f44e13  date 2026-12-20  findings 82
+
+variant                              tau_b  top10 sev.chg   mean P
+[qday_scenario]
+  early (2028/2031/2038)            0.9967    1.0       5   0.9993
+  default                              1.0    1.0       0   0.7933
+  late (2033/2040/2055)             0.9862    1.0      23   0.2138
+[qday_mode]
+  2031                              0.9967    1.0       5    0.841
+  2034                                 1.0    1.0       0   0.7933
+  2037                              0.9824    0.9      16   0.7047
+  2040                              0.9862    1.0      23   0.5422
+[sensitivity_tier]
+  public                            0.9874    1.0      24   0.0045
+  internal                          0.9773    0.9      23   0.2485
+  confidential                         1.0    1.0       0   0.7933
+  restricted                        0.9915    1.0      17      1.0
+[migration_scale]
+  0.5                                0.997    1.0       1   0.7265
+  1.0                                  1.0    1.0       0   0.7933
+  2.0                               0.9901    1.0       5   0.8883
+  4.0                               0.9871    1.0       8   0.9616
+
+Scenarios are illustrative brackets around the default, not forecasts. Synthetic corpus; measures this corpus only.

@@ -1,0 +1,129 @@
+{
+  "caveat": "Synthetic corpus labelled by the project's authors; measures this corpus only.",
+  "experiment": "3 - purpose and assurance ablation",
+  "labelled_findings": 82,
+  "provenance": {
+    "assessment_date": "2026-12-20",
+    "benchmark_corpus": {
+      "files": 12,
+      "sha256": "6d60fdd3a515907b0d9e401c07b8e91f449cc13252ef714893a2c70a8b1920f3"
+    },
+    "benchmark_generator_sha256": "14c3c224f7820247641f99e55a8bf920934b8ba0187b641018327327e37c3e3e",
+    "benchmark_manifest_sha256": "bc3bf93c57718eb6e45c463b26d4387ea67f6e894a78941e24221b0eeb9d8ed0",
+    "commit": "e91df9f44e13ecbd886f91581e27c1768446860d",
+    "dirty_paths": [],
+    "packages": {
+      "cryptography": "48.0.1",
+      "fastapi": "0.168.3",
+      "jsonschema": "4.26.0",
+      "pydantic": "2.14.4",
+      "uvicorn": "0.58.0",
+      "zstandard": "0.26.0"
+    },
+    "platform": "macOS-26.7.3-x86_64-i386-64bit",
+    "python": "3.12.16",
+    "tree_dirty": false
+  },
+  "results": {
+    "A": {
+      "condition": "full pipeline",
+      "findings": 82,
+      "mean_score_by_original_assurance": {
+        "capability": 16.1,
+        "declared": 37.46,
+        "observed": 49.31,
+        "used": 44.12
+      },
+      "ranking_vs_A": {
+        "kendall_tau_b": 1.0,
+        "severity_band_changes": 0,
+        "top10_overlap": 1.0
+      },
+      "recommendation_vs_labels": {
+        "action_only": 1,
+        "consistent": 46,
+        "correctly_unresolved": 13,
+        "no_change": 20,
+        "none": 0,
+        "scored": 80,
+        "unresolved": 0,
+        "wrong_type": 0,
+        "wrong_type_examples": [],
+        "wrong_type_rate": 0.0
+      },
+      "severity_distribution": {
+        "critical": 13,
+        "high": 22,
+        "low": 34,
+        "medium": 13
+      }
+    },
+    "B": {
+      "condition": "call-site purpose removed (registry-implied purposes kept)",
+      "findings": 82,
+      "mean_score_by_original_assurance": {
+        "capability": 16.82,
+        "declared": 37.23,
+        "observed": 49.52,
+        "used": 44.53
+      },
+      "ranking_vs_A": {
+        "kendall_tau_b": 0.9355,
+        "severity_band_changes": 5,
+        "top10_overlap": 0.6
+      },
+      "recommendation_vs_labels": {
+        "action_only": 1,
+        "consistent": 39,
+        "correctly_unresolved": 13,
+        "no_change": 20,
+        "none": 0,
+        "scored": 80,
+        "unresolved": 7,
+        "wrong_type": 0,
+        "wrong_type_examples": [],
+        "wrong_type_rate": 0.0
+      },
+      "severity_distribution": {
+        "critical": 14,
+        "high": 21,
+        "low": 34,
+        "medium": 13
+      }
+    },
+    "C": {
+      "condition": "assurance flattened (everything treated as 'used')",
+      "findings": 82,
+      "mean_score_by_original_assurance": {
+        "capability": 35.77,
+        "declared": 46.82,
+        "observed": 46.98,
+        "used": 44.12
+      },
+      "ranking_vs_A": {
+        "kendall_tau_b": 0.8663,
+        "severity_band_changes": 16,
+        "top10_overlap": 0.8
+      },
+      "recommendation_vs_labels": {
+        "action_only": 1,
+        "consistent": 46,
+        "correctly_unresolved": 13,
+        "no_change": 20,
+        "none": 0,
+        "scored": 80,
+        "unresolved": 0,
+        "wrong_type": 0,
+        "wrong_type_examples": [],
+        "wrong_type_rate": 0.0
+      },
+      "severity_distribution": {
+        "critical": 16,
+        "high": 22,
+        "low": 24,
+        "medium": 20
+      }
+    }
+  },
+  "scenario": "default Q-Day model, default profile, no operator overrides"
+}
