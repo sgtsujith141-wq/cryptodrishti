@@ -100,6 +100,55 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 3 if completeness.state_of(stats) == completeness.FAILED else 0
 
 
+def cmd_scans(args: argparse.Namespace) -> int:
+    store.init()
+    for row in store.list_scans():
+        state = completeness.state_of(row.get("stats") or {})
+        print(f"  {row['id']}  {state:9s} {row['finding_count']:6d} assets  "
+              f"{row['target_label']}  ({row['target_value']})")
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    from . import diff
+    store.init()
+    base, head = store.load_result(args.base), store.load_result(args.head)
+    if not base or not head:
+        print("unknown scan id", file=sys.stderr)
+        return 2
+    try:
+        out = diff.compare(base, head, store.list_overrides(),
+                           allow_different_targets=args.allow_different_targets)
+    except diff.IncomparableScans as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    s = out["summary"]
+    print(f"\n  base {args.base} ({out['base']['completeness']})  ->  "
+          f"head {args.head} ({out['head']['completeness']})")
+    print(f"  added {s['added']}   removed {s['removed']}   not observed "
+          f"{s['not_observed']}   changed {s['changed']}   unchanged {s['unchanged']}")
+    if out["assumption_changes"]:
+        print(f"  assumptions changed: {', '.join(out['assumption_changes'])}")
+    if out["scope_changed"]:
+        print(f"  scope changed: {', '.join(out['scope_changed'])}")
+    for c in out["changed"][:args_top(args)]:
+        a = c["asset"]
+        print(f"   ~ {a['algorithm']:16s} {', '.join(c['changed']):28s} "
+              f"risk {c['risk']['stored_delta']:+.1f} "
+              f"(estate {c['risk']['estate_delta']:+.1f}, assumptions "
+              f"{c['risk']['assumption_delta']:+.1f})  {a['location']}")
+    for note in out["notes"]:
+        print(f"  note: {note}")
+    if args.json:
+        Path(args.json).write_text(json.dumps(out, indent=2))
+        print(f"  written to {args.json}")
+    return 0
+
+
+def args_top(args: argparse.Namespace) -> int:
+    return getattr(args, "top", 20) or 20
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     """Serve the console. Refuses a non-loopback bind without CD_TOKEN."""
     from . import auth
@@ -143,6 +192,16 @@ def main(argv: list[str] | None = None) -> int:
                    choices=list(cbom.SUPPORTED_SPEC_VERSIONS),
                    help="CycloneDX specification version to emit")
     s.set_defaults(func=cmd_scan)
+
+    d = sub.add_parser("diff", help="compare two saved scans of the same target")
+    d.add_argument("base", help="earlier scan id (see `cryptodrishti scans`)")
+    d.add_argument("head", help="later scan id")
+    d.add_argument("--json", default="", help="write the full comparison here")
+    d.add_argument("--allow-different-targets", action="store_true")
+    d.set_defaults(func=cmd_diff)
+
+    ls = sub.add_parser("scans", help="list saved scans")
+    ls.set_defaults(func=cmd_scans)
 
     v = sub.add_parser("serve", help="start the web console (same as run.py)")
     v.add_argument("--host", default=config.HOST)

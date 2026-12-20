@@ -636,6 +636,26 @@ def _asset_view(f) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
+# Differential scans
+# --------------------------------------------------------------------------
+
+@app.get("/api/diff")
+def diff_scans(base: str = Query(..., max_length=64),
+               head: str = Query(..., max_length=64),
+               allow_different_targets: bool = Query(False)) -> dict[str, Any]:
+    """Compare two stored scans. Read-only; see app/diff.py for semantics."""
+    from . import diff
+    b, h = store.load_result(base), store.load_result(head)
+    if not b or not h:
+        raise HTTPException(status_code=404, detail="Unknown scan")
+    try:
+        return diff.compare(b, h, store.list_overrides(),
+                            allow_different_targets=allow_different_targets)
+    except diff.IncomparableScans as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --------------------------------------------------------------------------
 # CBOM export
 # --------------------------------------------------------------------------
 
