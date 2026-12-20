@@ -192,6 +192,11 @@ def resolve_purpose(f: Finding) -> tuple[str, str]:
         return stated, (f.purpose_evidence
                         or "resolved by the detector from the call site")
 
+    if (f.extra or {}).get("purpose_unresolved"):
+        # The detector established that the evidence cannot settle purpose
+        # (a bare curve object). Implying one from the registry would undo it.
+        return P.UNKNOWN, ""
+
     implied = K.default_purpose(f.algorithm)
     if implied != P.UNKNOWN:
         return implied, (f"implied by the algorithm: {K.get(f.algorithm).name} "
@@ -209,6 +214,28 @@ def _unresolved_purpose(f: Finding, alg) -> Recommendation:
     advice for RSA-PSS. Saying "we do not know yet, here is how to find out"
     is both correct and more useful than a confident wrong answer.
     """
+    reason = (f.extra or {}).get("purpose_unresolved")
+    if reason:
+        # The evidence itself is ambiguous (A-32): a curve object can sign
+        # (ECDSA) or agree keys (ECDH), whatever the registry entry it was
+        # recorded under says.
+        return Recommendation(
+            target="", target_name="Purpose must be resolved first",
+            rationale=(
+                f"This site selects {alg.name.split(' ')[-1] if alg.name else 'a curve'}"
+                f" but not what the key does: {reason}. A signing key needs "
+                f"ML-DSA; a key-agreement key needs ML-KEM or a hybrid group. "
+                f"No target is named."),
+            action=(
+                "Find where the key is used. A sign()/verify() call with an ECDSA "
+                "object is a signature; an exchange() call with ECDH is key "
+                "agreement. Record the purpose as an override, or let a scan of "
+                "the using code resolve it."),
+            validate_before=(
+                "Do not migrate this finding until its purpose is established -- "
+                "the two migration paths are not interchangeable."),
+            purpose=P.UNKNOWN, unresolved=True, effort="medium", confidence=0.4,
+        )
     options = ", ".join(P.LABEL[x].lower() for x in alg.purposes) or "several purposes"
     return Recommendation(
         target="", target_name="Purpose must be resolved first",
@@ -266,8 +293,10 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
     #
     # Checked before every dispatch below, because this is precisely where the
     # old engine guessed.
-    if purpose == P.UNKNOWN and len(alg.purposes) > 1 and (
-            set(alg.purposes) & P.AMBIGUOUS_WHEN_UNKNOWN):
+    if purpose == P.UNKNOWN and (
+            (f.extra or {}).get("purpose_unresolved")
+            or (len(alg.purposes) > 1
+                and set(alg.purposes) & P.AMBIGUOUS_WHEN_UNKNOWN)):
         return _unresolved_purpose(f, alg)
 
     # ---- Signatures -------------------------------------------------------

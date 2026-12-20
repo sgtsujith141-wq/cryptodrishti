@@ -124,10 +124,18 @@ def test_ecb_on_an_rsa_transform_does_not_invent_an_aes_finding(tmp_path):
         'class R { void f() throws Exception {\n'
         '  Cipher.getInstance("RSA/ECB/OAEPPadding");\n} }\n')
     findings, _ = source.scan(tmp_path)
-    ecb = [f for f in findings if f.rule_id == "any.ecb.mode"]
-    assert ecb
-    assert all(f.algorithm != "aes" for f in ecb), "no AES is present here"
-    assert ecb[0].algorithm == "rsa"
+    assert all(f.algorithm != "aes" for f in findings), "no AES is present here"
+    # Updated in the strict-metric audit (A-31): this test used to require an
+    # ECB-mode finding naming RSA. `ECB` in an RSA transform is the JCE
+    # placeholder for "no mode" -- RSA has no ECB weakness -- so that finding
+    # was a false defect claim, and it gave the line a second, contradictory
+    # purpose (encryption next to key transport). The RSA key transport is
+    # still reported, once, with no mode.
+    assert not [f for f in findings if f.rule_id == "any.ecb.mode"]
+    rsa = [f for f in findings if f.algorithm == "rsa"]
+    assert len(rsa) == 1
+    assert rsa[0].purpose == "key-establishment" and rsa[0].mode is None
+    assert rsa[0].padding == "oaeppadding"
 
 
 def test_ecb_on_an_aes_transform_still_names_aes(tmp_path):
@@ -247,3 +255,28 @@ def test_a_binary_finding_carries_the_resolved_purpose(tmp_path):
     assert rsa
     assert rsa[0].purpose == P.SIGNATURE
     assert "symbol" in rsa[0].purpose_evidence
+
+
+def test_a_bare_curve_object_leaves_purpose_and_advice_unresolved(tmp_path):
+    """`ec.SECP256R1()` serves ECDSA or ECDH. Neither the finding nor the
+    recommendation may pick one (A-32)."""
+    from app.engine import recommend
+    (tmp_path / "k.py").write_text(
+        "from cryptography.hazmat.primitives.asymmetric import ec\n"
+        "curve = ec.SECP256R1()\n")
+    findings, _ = source.scan(tmp_path)
+    f = [x for x in findings if x.rule_id in ("py.ec.curve", "py.ast.ec.SECP256R1")][0]
+    assert f.purpose == "unknown"
+    assert recommend.resolve_purpose(f)[0] == "unknown"
+    rec = recommend.recommend(f)
+    assert rec is not None and rec.to_dict().get("unresolved")
+
+
+def test_an_ecdsa_signing_call_still_resolves_signature(tmp_path):
+    (tmp_path / "s.py").write_text(
+        "from cryptography.hazmat.primitives.asymmetric import ec\n"
+        "from cryptography.hazmat.primitives import hashes\n"
+        "k = ec.generate_private_key(ec.SECP256R1())\n"
+        "sig = k.sign(b'm', ec.ECDSA(hashes.SHA256()))\n")
+    findings, _ = source.scan(tmp_path)
+    assert any(x.purpose == "signature" for x in findings)

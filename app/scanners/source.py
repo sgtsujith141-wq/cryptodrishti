@@ -274,9 +274,31 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
 
         # ec.SECP256R1()
         elif tail in _PY_CURVES:
+            # A curve object serves ECDSA or ECDH; which one is decided where
+            # the key is used, not here (A-32). Recorded under the registry's
+            # ECDSA entry for the curve, with the purpose left unresolved.
             emit(_PY_CURVES[tail], line, name, "Elliptic curve selected",
-                 "Elliptic-curve discrete log is polynomial-time under Shor.",
-                 context=tail)
+                 "Elliptic-curve discrete log is polynomial-time under Shor. "
+                 "The curve object alone serves ECDSA or ECDH, so the purpose "
+                 "is left unresolved.",
+                 context=tail, purpose=P.UNKNOWN, purpose_evidence="",
+                 purpose_unresolved=rs._CURVE_ONLY)
+
+        # ec.ECDSA(hashes.SHA256()) / ec.ECDH(): the object that settles
+        # what an EC key is for. Missed entirely until A-32 stopped the curve
+        # object from implying a signature on its behalf.
+        elif tail in ("ECDSA", "ECDH") and (name == f"ec.{tail}"
+                                            or name.endswith(f".ec.{tail}")):
+            if tail == "ECDSA":
+                emit("ecdsa", line, name, "ECDSA signature algorithm selected",
+                     "An ECDSA object passed to sign() or verify().",
+                     context=tail, purpose=P.SIGNATURE,
+                     purpose_evidence="ec.ECDSA is the pyca signature algorithm object")
+            else:
+                emit("ecdh", line, name, "ECDH key agreement selected",
+                     "An ECDH object passed to exchange().",
+                     context=tail, purpose=P.KEY_ESTABLISHMENT,
+                     purpose_evidence="ec.ECDH is the pyca key-exchange algorithm object")
 
         # Crypto.Cipher.AES.new(...) / DES3.new(...)
         elif tail == "new" and any(
@@ -405,6 +427,8 @@ def _scan_patterns(text: str, lang: str, rel: str,
                     problems.append(f"{rule.id} at {rel}:{line_no}: "
                                     f"{type(exc).__name__}")
                 continue
+            if res.get("skip"):
+                continue           # the resolver judged the match not a finding
             alg = res.get("algorithm") or "unknown"
 
             # Purpose resolution order, most specific first:

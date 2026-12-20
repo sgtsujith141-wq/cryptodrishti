@@ -142,6 +142,9 @@ def _norm_alg(raw: str) -> str:
 # whatever the padding says. Symmetric algorithms there are bulk encryption.
 _ASYMMETRIC_KEYS = ("rsa", "elgamal")
 
+_CURVE_ONLY = ("a curve object serves ECDSA (signature) or ECDH (key "
+               "establishment); the call site does not say which")
+
 
 def resolve_java_transform(m: re.Match) -> dict:
     """``AES/ECB/PKCS5Padding`` -> algorithm, mode, padding.
@@ -158,6 +161,7 @@ def resolve_java_transform(m: re.Match) -> dict:
     padding = parts[2].lower() if len(parts) > 2 else None
 
     if alg.startswith(_ASYMMETRIC_KEYS):
+        mode = None          # `RSA/ECB/...`: a JCE placeholder, not a mode
         purpose = P.KEY_ESTABLISHMENT
         why = (f"reached through the JCE Cipher API as {transform!r}; a public-key "
                f"algorithm used as a cipher is transporting a symmetric key")
@@ -227,6 +231,11 @@ def resolve_ecb(m: re.Match) -> dict:
     """
     raw = (m.groupdict().get("alg") or "").strip()
     alg = _norm_alg(raw) if raw else "unknown"
+    if alg.startswith(_ASYMMETRIC_KEYS):
+        # `RSA/ECB/...` is the JCE spelling of "no mode": RSA encrypts one
+        # block and has no ECB weakness. The Cipher rule reports the key
+        # transport itself; an ECB defect here would be invented.
+        return {"skip": True}
     return {"algorithm": alg, "mode": "ecb", "context": m.group(0)[:80]}
 
 
@@ -478,8 +487,20 @@ _add(
       lambda m: {"algorithm": {"SECP256R1": "ecdsa-p-256", "SECP384R1": "ecdsa-p-384",
                                "SECP521R1": "ecdsa-p-521", "SECP256K1": "ecdsa-secp256k1"}
                  .get(m.group("transform"), "ecdsa"),
-                 "context": m.group("transform")},
-      "Elliptic curve selected", "", 0.95),
+                 "context": m.group("transform"),
+                 "purpose": P.UNKNOWN,
+                 "purpose_evidence": "",
+                 "extra": {"purpose_unresolved": _CURVE_ONLY}},
+      "Elliptic curve selected",
+      "Recorded under the ECDSA registry entry for this curve. The curve object "
+      "alone serves ECDSA or ECDH, so the purpose is left unresolved.", 0.95),
+
+    R("py.ec.ecdsa", ("python",), r'\bec\.ECDSA\s*\(',
+      resolve_named("ecdsa"), "ECDSA signature algorithm selected", "", 0.9,
+      purpose=P.SIGNATURE),
+    R("py.ec.ecdh", ("python",), r'\bec\.ECDH\s*\(',
+      resolve_named("ecdh"), "ECDH key agreement selected", "", 0.9,
+      purpose=P.KEY_ESTABLISHMENT),
 
     R("py.ssl.legacy", ("python",),
       r'ssl\.PROTOCOL_(?P<transform>TLSv1(?:_1|_2)?|SSLv23|SSLv3)',
