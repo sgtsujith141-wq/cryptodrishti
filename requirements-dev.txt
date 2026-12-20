@@ -3,3 +3,4 @@
 
 pytest>=8.0
 httpx           # required by fastapi.testclient
+zstandard         # exercises zstd container layers in tests (optional at runtime)

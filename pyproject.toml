@@ -20,6 +20,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "httpx"]
+# zstd-compressed OCI layers on Python < 3.14 (3.14 reads them natively).
+zstd = ["zstandard"]
 
 [project.scripts]
 cryptodrishti = "app.cli:_entry"

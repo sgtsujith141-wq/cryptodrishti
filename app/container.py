@@ -71,13 +71,6 @@ _LAYER_MEDIA = {
     "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
 }
 
-# zstd is a legitimate OCI layer compression that the standard library cannot
-# decompress. We name it rather than reporting an empty layer.
-_UNREADABLE_LAYER_MEDIA = {
-    "application/vnd.oci.image.layer.v1.tar+zstd":
-        "zstd-compressed layers need the optional `zstandard` package",
-}
-
 _DIGEST_RE = re.compile(r"^sha(?:256|512):[0-9a-f]{32,128}$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._@:+\-/]+$")
 
@@ -88,6 +81,90 @@ class ContainerError(Exception):
 
 class ArchiveRefused(ContainerError):
     """An archive member violated policy. Never raised for the whole archive."""
+
+
+_MEDIA_ZSTD = "application/vnd.oci.image.layer.v1.tar+zstd"
+
+# --------------------------------------------------------------------------
+# zstd layers (audit C3)
+#
+# Python's standard library reads zstd from 3.14 (`compression.zstd`). On
+# older interpreters the optional `zstandard` package is used if installed.
+# With neither, a zstd layer is refused by name and the scan is PARTIAL:
+# an unread layer is never reported as an empty one.
+#
+# Both decoders are bounded twice: the frame's window may not exceed
+# 2**_ZSTD_WINDOW_LOG bytes (the memory bound), and the decompressed stream
+# may not exceed the archive's total-bytes limit (the bomb bound). The tar
+# reader's own budgets count only the members it keeps; this cap also counts
+# the bytes it skips past.
+# --------------------------------------------------------------------------
+
+_ZSTD_WINDOW_LOG = 27           # 128 MiB: libzstd's own default ceiling
+
+
+class DecompressionBudgetExceeded(ContainerError):
+    """A layer decompressed past the archive's uncompressed-size budget."""
+
+
+def _zstd_backend() -> str:
+    try:
+        import compression.zstd  # noqa: F401  (Python >= 3.14)
+        return "stdlib"
+    except ImportError:
+        pass
+    try:
+        import zstandard  # noqa: F401
+        return "zstandard"
+    except ImportError:
+        return ""
+
+
+class _BoundedReader(io.RawIOBase):
+    """Counts bytes read from a decompressor and stops at a hard cap."""
+
+    def __init__(self, inner, cap: int):
+        self._inner, self._cap, self._n = inner, cap, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int:
+        try:
+            chunk = self._inner.read(len(b))
+        except ContainerError:
+            raise
+        except Exception as exc:  # the decoders raise their own error types
+            raise ContainerError(f"zstd stream is corrupt ({type(exc).__name__})")
+        self._n += len(chunk)
+        if self._n > self._cap:
+            raise DecompressionBudgetExceeded(
+                "zstd layer decompressed past the uncompressed-size budget")
+        b[:len(chunk)] = chunk
+        return len(chunk)
+
+    def close(self) -> None:
+        try:
+            self._inner.close()
+        finally:
+            super().close()
+
+
+def open_zstd(handle, cap: int):
+    """Wrap a compressed blob handle in a bounded zstd decoder."""
+    backend = _zstd_backend()
+    if backend == "stdlib":
+        from compression import zstd
+        inner = zstd.ZstdFile(handle, mode="rb", options={
+            zstd.DecompressionParameter.window_log_max: _ZSTD_WINDOW_LOG})
+    elif backend == "zstandard":
+        import zstandard
+        inner = zstandard.ZstdDecompressor(
+            max_window_size=1 << _ZSTD_WINDOW_LOG).stream_reader(handle)
+    else:
+        raise ContainerError("zstd-compressed layers need Python 3.14 or the "
+                             "optional `zstandard` package")
+    return io.BufferedReader(_BoundedReader(inner, cap), buffer_size=1 << 20)
 
 
 # --------------------------------------------------------------------------
@@ -812,8 +889,9 @@ def read_layers(archive: ImageArchive, image: ImageRef,
             stats.note("time budget reached partway through the layer stack")
             break
 
-        if media in _UNREADABLE_LAYER_MEDIA:
-            stats.refuse(_UNREADABLE_LAYER_MEDIA[media], layer_id)
+        if media == _MEDIA_ZSTD and not _zstd_backend():
+            stats.refuse("zstd-compressed layers need Python 3.14 or the "
+                         "optional `zstandard` package", layer_id)
             continue
 
         if archive.kind == "docker-archive":
@@ -828,6 +906,8 @@ def read_layers(archive: ImageArchive, image: ImageRef,
             on_layer(index + 1, len(layers), layer_id)
 
         try:
+            if media == _MEDIA_ZSTD:
+                handle = open_zstd(handle, limits.max_total_bytes)
             with handle:
                 for member in iter_tar_members(handle, limits, stats,
                                                layer_digest=layer_id,
@@ -864,8 +944,15 @@ def read_layers(archive: ImageArchive, image: ImageRef,
                         layer_digest=layer_id, effective=True,
                     ))
                     visible[member.path] = len(files) - 1
+        except DecompressionBudgetExceeded as exc:
+            stats.truncated = True
+            stats.refuse(str(exc), layer_id)
+            continue
         except ContainerError as exc:
-            stats.refuse(f"layer unreadable ({exc})", layer_id)
+            msg = str(exc)
+            if media == _MEDIA_ZSTD and "zstd" not in msg:
+                msg = f"zstd layer: {msg}"
+            stats.refuse(f"layer unreadable ({msg})", layer_id)
             continue
 
         stats.layers_read += 1
