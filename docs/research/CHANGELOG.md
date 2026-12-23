@@ -26,6 +26,9 @@ regression test.
 | ccb3e18, b045825 | File reads re-check the resolved path and file identity at open (`O_NOFOLLOW`, `fstat`) (ccb3e18); race tests (b045825). | A-23 |
 | 9c71ca8 | zstd layers decoded with a bounded window and a decompressed-size cap. | C3 |
 | e169a18 | Mach-O and PE parsers bound every count and offset; fuzzed. | A-30 |
+| 59153c8 | Repository acquisition: github.com only, revision pinned to a commit SHA, allowlisted hosts over pinned and vetted HTTPS (private relaxation not honoured), redirects re-vetted, allowlist extraction (no links, no traversal, `O_EXCL`/`O_NOFOLLOW`, no exec bits), size, count, time and concurrency limits, temporary tree always deleted, no credentials. | — |
+| 59153c8 | An empty local path is refused rather than resolving to the server's working directory (found by a new test after `path` became optional). | — |
+| cce5d5c | An archive naming one path as both a file and a directory is skipped and counted instead of failing the scan; temporary paths scrubbed from finding text as well as stats. | — |
 
 ## Features
 
@@ -36,6 +39,9 @@ regression test.
 | 9bb56ad | Rust and Swift source rules. | C1 |
 | e169a18 | Mach-O (thin and universal) and PE symbol-table parsing. | C2 |
 | 9c71ca8 | zstd container layers (optional `zstandard`). | C3 |
+| 36f73ee | Network findings labelled `observed` / `inferred` / `undetermined`; per-endpoint summaries; certificate public-key fingerprints, and correlation on an identical key. | — |
+| 59153c8, ac36f40 | GitHub repository and standalone live-endpoint target kinds through the unchanged pipeline; provenance (URL, commit, archive SHA-256) into history, report and CBOM; evidence domain on every finding; operator-asserted endpoint association. | — |
+| 7d4eb00 | Console: four target kinds, per-kind fields, provenance in the verdict, evidence source in the asset drawer, kind and commit in history. | — |
 
 ## Research tooling and records
 

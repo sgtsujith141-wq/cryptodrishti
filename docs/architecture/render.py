@@ -35,13 +35,13 @@ PALETTES = {
     classDef out fill:#F8FAFC,stroke:#334155,color:#0F172A
     classDef offline stroke-dasharray: 4 3
 
-    class D1,D2,D3 input
-    class G1,G2,G3,G4 gate
+    class D1,D2,D3,D4 input
+    class G1,G2,G3,G4,G5 gate
     class S1,S2,S3,S4,S5,S6 sensor
     class N1,N2,N3,N4 core
     class P1,A1,X1,X2,V1 out
     class S7 sensor
-    class S7 offline
+    class S7,G5 offline
 
     style IN fill:#FFFFFF,stroke:#CBD5E1
     style GATE fill:#FFFFFF,stroke:#CBD5E1
@@ -61,13 +61,13 @@ PALETTES = {
     classDef out fill:#1B1D22,stroke:#959AA4,color:#E6E8EC
     classDef offline stroke-dasharray: 4 3
 
-    class D1,D2,D3 input
-    class G1,G2,G3,G4 gate
+    class D1,D2,D3,D4 input
+    class G1,G2,G3,G4,G5 gate
     class S1,S2,S3,S4,S5,S6 sensor
     class N1,N2,N3,N4 core
     class P1,A1,X1,X2,V1 out
     class S7 sensor
-    class S7 offline
+    class S7,G5 offline
 
     style IN fill:#0E0F11,stroke:#33373E
     style GATE fill:#0E0F11,stroke:#33373E

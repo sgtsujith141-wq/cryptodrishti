@@ -12,7 +12,7 @@ Line ranges in Part 1 are from the same commit as Part 2.
 
 ## Part 1 — one scan, in execution order
 
-### Step 0. Start-up: `app/api.py:45-54` `_lifespan`, `app/store.py:125-135` `init`
+### Step 0. Start-up: `app/api.py:46-55` `_lifespan`, `app/store.py:125-135` `init`
 
 **Inputs:** none. **Does:** creates the data directory and brings the SQLite
 schema up to date. `init()` reads `PRAGMA user_version` and applies each
@@ -24,7 +24,7 @@ additive; none drops a table or column. **Tests:**
 `test_v1_database_migrates_without_loss`,
 `test_app_startup_and_shutdown_run_migrations`.
 
-### Step 1. The request: `app/api.py:253-289` `start_scan`, or `app/cli.py:17-100` `cmd_scan`
+### Step 1. The request: `app/api.py:299-368` `start_scan`, or `app/cli.py:17-100` `cmd_scan`
 
 **Inputs:** a path, an optional sensor list, optional endpoints, a profile, a
 time budget. **Does:** validates the profile and the sensor names
@@ -44,7 +44,7 @@ with `readable` (`fspolicy.py:156-178`). **Security:** this is the
 filesystem boundary. A refusal is recorded with its reason so it can appear in
 the completeness block.
 
-### Step 3. Sensors: `app/orchestrator.py:122-238` `scan_target`
+### Step 3. Sensors: `app/orchestrator.py:188-315` `scan_target`
 
 For each requested sensor, in order, `scan_target` checks the deadline, calls
 the sensor's `scan(root, policy=..., max_files=..., on_progress=...)` and
@@ -89,7 +89,7 @@ The binary sensor (`scanners/binary.py:500-536`) reads ELF, Mach-O
 version banners (`analyse_bytes`, `binary.py:390-497`). If no symbol table can
 be read it falls back to printable strings at reduced confidence and says so.
 
-The network sensor (`scanners/network.py:621-665`) only contacts endpoints the
+The network sensor (`scanners/network.py:711-762`) only contacts endpoints the
 operator named, after `netpolicy.vet` (`netpolicy.py:312-375`) has checked
 and resolved them. An endpoint that does not complete a handshake is counted
 as unreachable, not probed (A-02).
@@ -104,7 +104,7 @@ endpoint a network conclusion is about (`_endpoint_scope`,
 `normalize.py:110-113`), so neither merges across those lines (A-13, A-14).
 **Outputs:** one `Finding` per asset, with all its evidence.
 
-### Step 5. Correlate: `app/engine/correlate.py:194-310` `correlate`
+### Step 5. Correlate: `app/engine/correlate.py:206-322` `correlate`
 
 **Does:** links findings from different sensors that are evidence about one
 logical asset: a dependency that declares a library and a call site that uses
@@ -148,16 +148,16 @@ Writes the scan and every finding. Reading back is never truncated
 
 ### Step 9. Read, rescore, export
 
-* The console's first page (`api.index`, `api.py:960-1002`) inlines the latest
+* The console's first page (`api.index`, `api.py:1046-1088`) inlines the latest
   scan, rescored at the default Q-Day with the operator's overrides
-  (`scan_payload`, `api.py:332-407`), so the first frame is populated and
+  (`scan_payload`, `api.py:411-487`), so the first frame is populated and
   agrees with the controls.
-* Moving the Q-Day slider calls `recompute_qday` (`api.py:424-500`), which
+* Moving the Q-Day slider calls `recompute_qday` (`api.py:504-580`), which
   rescores and, on release, persists.
 * Saving an override with the scan on screen rescores and saves that scan
-  (`_apply_overrides_to_scan`, `api.py:548-567`; A-34).
-* `cbom.build` (`cbom.py:784-832`) produces a CycloneDX 1.6 or 1.7 document,
-  validated against the vendored schemas; `report.build` (`report.py:286-682`)
+  (`_apply_overrides_to_scan`, `api.py:628-647`; A-34).
+* `cbom.build` (`cbom.py:849-897`) produces a CycloneDX 1.6 or 1.7 document,
+  validated against the vendored schemas; `report.build` (`report.py:348-745`)
   produces the HTML report.
 * `diff.compare` (`app/diff.py`) compares two scans of one target and keeps
   estate changes apart from assumption changes.
@@ -176,41 +176,42 @@ committed with.
 
 | Module | Lines | Symbol | Purpose (docstring) |
 |---|---|---|---|
-| `app/api.py` | 45-54 | `_lifespan(_app)` | Create directories and bring the database schema up to date. |
-| `app/api.py` | 75-91 | `_require_token(request, call_next)` | Gate every API route when an access token is configured. |
-| `app/api.py` | 98-111 | class `ScanRequest` |  |
-| `app/api.py` | 114-124 | class `QDayRequest` |  |
-| `app/api.py` | 131-140 | `_set_job(scan_id, **fields) -> None` |  |
-| `app/api.py` | 143-204 | `_run_scan(scan_id, req) -> None` |  |
-| `app/api.py` | 207-223 | `_container_summary(stats) -> dict[str, Any]` | Image provenance for the console, or {} for a directory scan. |
-| `app/api.py` | 226-249 | `_scan_warnings(stats) -> list[str]` | Everything the operator must know before trusting this inventory. |
-| `app/api.py` | 253-289 | `start_scan(req) -> dict[str, Any]` |  |
-| `app/api.py` | 293-308 | `inspect_container(path) -> dict[str, Any]` | Describe a local image archive without reading a single layer. |
-| `app/api.py` | 312-320 | `scan_status(scan_id) -> dict[str, Any]` |  |
-| `app/api.py` | 328-329 | `list_scans() -> dict[str, Any]` |  |
-| `app/api.py` | 332-407 | `scan_payload(scan_id, min_score, quantum_class, scanner, context, q, rescore_default, offset, limit) -> dict[str, Any]` | Build the console's view of a scan. |
-| `app/api.py` | 411-420 | `get_scan(scan_id, min_score, quantum_class, scanner, context, q, offset, limit) -> dict[str, Any]` |  |
-| `app/api.py` | 424-500 | `recompute_qday(req) -> dict[str, Any]` | Re-score an existing scan under a different Q-Day assumption. |
-| `app/api.py` | 512-518 | class `OverrideRequest` |  |
-| `app/api.py` | 521-530 | class `PreviewRequest` | A what-if for one asset. Never touches disk. |
-| `app/api.py` | 534-540 | `assessment_inputs() -> dict[str, Any]` | The editable inputs, their bounds and what each provenance state means. |
-| `app/api.py` | 544-545 | `list_asset_overrides() -> dict[str, Any]` |  |
-| `app/api.py` | 548-567 | `_apply_overrides_to_scan(scan_id) -> int` | Re-score one stored scan under its own persisted scenario and save it. |
-| `app/api.py` | 571-592 | `put_asset_override(asset_key, req, scan_id) -> dict[str, Any]` | Save one asset's inputs. This is the explicit write. |
-| `app/api.py` | 596-607 | `clear_asset_override(asset_key, scan_id) -> dict[str, Any]` | Reset one asset to derived and default inputs. |
-| `app/api.py` | 611-663 | `preview_assessment(req) -> dict[str, Any]` | Score one asset under proposed inputs without saving anything. |
-| `app/api.py` | 666-678 | `_asset_view(f) -> dict[str, Any]` | The assessed state of one finding, for a preview comparison. |
-| `app/api.py` | 686-698 | `diff_scans(base, head, allow_different_targets) -> dict[str, Any]` | Compare two stored scans. Read-only; see app/diff.py for semantics. |
-| `app/api.py` | 706-721 | `get_cbom(scan_id, download, spec_version) -> Response` |  |
-| `app/api.py` | 725-736 | `get_report(scan_id, download) -> Response` | Executive report: the deliverable for a human decision maker. |
-| `app/api.py` | 740-779 | `validate_cbom(scan_id, spec_version) -> dict[str, Any]` | Validate an exported CBOM, structurally and against the official schema. |
-| `app/api.py` | 803-820 | `_describe(d) -> dict[str, Any]` | Label a directory by probing for a handful of marker files. |
-| `app/api.py` | 824-868 | `browse(path) -> dict[str, Any]` | List the directories inside `path`, for the console's folder picker. |
-| `app/api.py` | 872-889 | `knowledge_algorithms() -> dict[str, Any]` |  |
-| `app/api.py` | 893-926 | `meta() -> dict[str, Any]` |  |
-| `app/api.py` | 929-945 | `_suggested_targets() -> list[dict[str, str]]` | One-click scan targets: cloned repositories plus real system libraries. |
-| `app/api.py` | 953-956 | `healthz() -> dict[str, Any]` | Liveness only. Carries no estate data, so it stays open. |
-| `app/api.py` | 960-1002 | `index(token) -> HTMLResponse` | Serve the console with the latest scan already inlined. |
+| `app/api.py` | 46-55 | `_lifespan(_app)` | Create directories and bring the database schema up to date. |
+| `app/api.py` | 76-92 | `_require_token(request, call_next)` | Gate every API route when an access token is configured. |
+| `app/api.py` | 99-118 | class `ScanRequest` |  |
+| `app/api.py` | 121-131 | class `QDayRequest` |  |
+| `app/api.py` | 138-147 | `_set_job(scan_id, **fields) -> None` |  |
+| `app/api.py` | 150-224 | `_run_scan(scan_id, req) -> None` |  |
+| `app/api.py` | 227-243 | `_container_summary(stats) -> dict[str, Any]` | Image provenance for the console, or {} for a directory scan. |
+| `app/api.py` | 246-265 | `_provenance_summary(stats) -> dict[str, Any]` | Where the evidence came from: repository revision, endpoints, domains. |
+| `app/api.py` | 268-295 | `_scan_warnings(stats) -> list[str]` | Everything the operator must know before trusting this inventory. |
+| `app/api.py` | 299-368 | `start_scan(req) -> dict[str, Any]` |  |
+| `app/api.py` | 372-387 | `inspect_container(path) -> dict[str, Any]` | Describe a local image archive without reading a single layer. |
+| `app/api.py` | 391-399 | `scan_status(scan_id) -> dict[str, Any]` |  |
+| `app/api.py` | 407-408 | `list_scans() -> dict[str, Any]` |  |
+| `app/api.py` | 411-487 | `scan_payload(scan_id, min_score, quantum_class, scanner, context, q, rescore_default, offset, limit) -> dict[str, Any]` | Build the console's view of a scan. |
+| `app/api.py` | 491-500 | `get_scan(scan_id, min_score, quantum_class, scanner, context, q, offset, limit) -> dict[str, Any]` |  |
+| `app/api.py` | 504-580 | `recompute_qday(req) -> dict[str, Any]` | Re-score an existing scan under a different Q-Day assumption. |
+| `app/api.py` | 592-598 | class `OverrideRequest` |  |
+| `app/api.py` | 601-610 | class `PreviewRequest` | A what-if for one asset. Never touches disk. |
+| `app/api.py` | 614-620 | `assessment_inputs() -> dict[str, Any]` | The editable inputs, their bounds and what each provenance state means. |
+| `app/api.py` | 624-625 | `list_asset_overrides() -> dict[str, Any]` |  |
+| `app/api.py` | 628-647 | `_apply_overrides_to_scan(scan_id) -> int` | Re-score one stored scan under its own persisted scenario and save it. |
+| `app/api.py` | 651-672 | `put_asset_override(asset_key, req, scan_id) -> dict[str, Any]` | Save one asset's inputs. This is the explicit write. |
+| `app/api.py` | 676-687 | `clear_asset_override(asset_key, scan_id) -> dict[str, Any]` | Reset one asset to derived and default inputs. |
+| `app/api.py` | 691-743 | `preview_assessment(req) -> dict[str, Any]` | Score one asset under proposed inputs without saving anything. |
+| `app/api.py` | 746-758 | `_asset_view(f) -> dict[str, Any]` | The assessed state of one finding, for a preview comparison. |
+| `app/api.py` | 766-778 | `diff_scans(base, head, allow_different_targets) -> dict[str, Any]` | Compare two stored scans. Read-only; see app/diff.py for semantics. |
+| `app/api.py` | 786-801 | `get_cbom(scan_id, download, spec_version) -> Response` |  |
+| `app/api.py` | 805-816 | `get_report(scan_id, download) -> Response` | Executive report: the deliverable for a human decision maker. |
+| `app/api.py` | 820-859 | `validate_cbom(scan_id, spec_version) -> dict[str, Any]` | Validate an exported CBOM, structurally and against the official schema. |
+| `app/api.py` | 883-900 | `_describe(d) -> dict[str, Any]` | Label a directory by probing for a handful of marker files. |
+| `app/api.py` | 904-948 | `browse(path) -> dict[str, Any]` | List the directories inside `path`, for the console's folder picker. |
+| `app/api.py` | 952-969 | `knowledge_algorithms() -> dict[str, Any]` |  |
+| `app/api.py` | 973-1012 | `meta() -> dict[str, Any]` |  |
+| `app/api.py` | 1015-1031 | `_suggested_targets() -> list[dict[str, str]]` | One-click scan targets: cloned repositories plus real system libraries. |
+| `app/api.py` | 1039-1042 | `healthz() -> dict[str, Any]` | Liveness only. Carries no estate data, so it stays open. |
+| `app/api.py` | 1046-1088 | `index(token) -> HTMLResponse` | Serve the console with the latest scan already inlined. |
 | `app/assessment.py` | 71-82 | class `RiskInput` | One value, and an honest account of where it came from. |
 | `app/assessment.py` | 78-82 | `RiskInput.to_dict(self) -> dict[str, Any]` |  |
 | `app/assessment.py` | 85-86 | class `InvalidOverride` | An operator-supplied value was out of range or malformed. |
@@ -251,12 +252,14 @@ committed with.
 | `app/cbom.py` | 493-507 | `_reference_index(findings) -> dict[str, str]` | bom-refs that other components may legitimately point at. |
 | `app/cbom.py` | 510-533 | `_add_container_properties(comp, f) -> None` | Image and layer provenance, for whichever component kind carries it. |
 | `app/cbom.py` | 536-547 | `_is_library_component(f) -> bool` | Whether this finding describes a software library, not a crypto asset. |
-| `app/cbom.py` | 550-579 | `_library_component(f) -> dict[str, Any]` | A CycloneDX `library` component, which is what these actually are. |
-| `app/cbom.py` | 582-711 | `component_for(f, refs, spec_version) -> dict[str, Any]` |  |
-| `app/cbom.py` | 714-781 | `_metadata_properties(result, findings) -> list[dict[str, str]]` | Document-level facts, including which image this BOM describes. |
-| `app/cbom.py` | 784-832 | `build(result, findings, spec_version) -> dict[str, Any]` | Produce a complete CycloneDX CBOM document. |
-| `app/cbom.py` | 835-837 | `to_json(result, findings, indent, spec_version) -> str` |  |
-| `app/cbom.py` | 863-966 | `validate(doc) -> tuple[bool, list[str]]` | Structural conformance check against the CycloneDX 1.6 CBOM shape. |
+| `app/cbom.py` | 550-572 | `_add_provenance_properties(comp, f) -> None` | Which kind of claim this component is, and where it came from. |
+| `app/cbom.py` | 575-605 | `_library_component(f) -> dict[str, Any]` | A CycloneDX `library` component, which is what these actually are. |
+| `app/cbom.py` | 608-739 | `component_for(f, refs, spec_version) -> dict[str, Any]` |  |
+| `app/cbom.py` | 742-839 | `_metadata_properties(result, findings) -> list[dict[str, str]]` | Document-level facts, including which image this BOM describes. |
+| `app/cbom.py` | 842-846 | `_target_description(result) -> str` |  |
+| `app/cbom.py` | 849-897 | `build(result, findings, spec_version) -> dict[str, Any]` | Produce a complete CycloneDX CBOM document. |
+| `app/cbom.py` | 900-902 | `to_json(result, findings, indent, spec_version) -> str` |  |
+| `app/cbom.py` | 928-1031 | `validate(doc) -> tuple[bool, list[str]]` | Structural conformance check against the CycloneDX 1.6 CBOM shape. |
 | `app/cli.py` | 17-100 | `cmd_scan(args) -> int` | Run the same validated pipeline the API runs (audit A-01). |
 | `app/cli.py` | 103-109 | `cmd_scans(args) -> int` |  |
 | `app/cli.py` | 112-145 | `cmd_diff(args) -> int` |  |
@@ -328,16 +331,16 @@ committed with.
 | `app/diff.py` | 63-74 | `_describe(f) -> dict[str, Any]` |  |
 | `app/diff.py` | 77-82 | `_param_changes(a, b) -> dict[str, list]` |  |
 | `app/diff.py` | 85-248 | `compare(base, head, overrides, allow_different_targets) -> dict[str, Any]` | Compare two scans. ``base`` is the earlier one. |
-| `app/engine/correlate.py` | 58-76 | class `LogicalAsset` | Findings that the evidence says describe one thing. |
-| `app/engine/correlate.py` | 75-76 | `LogicalAsset.to_dict(self) -> dict[str, Any]` |  |
-| `app/engine/correlate.py` | 79-88 | `detector_of(f) -> str` | Which detector produced this finding. |
-| `app/engine/correlate.py` | 91-102 | `_norm_location(location) -> str` | Compare paths by their in-image or in-tree form. |
-| `app/engine/correlate.py` | 105-130 | `_component_map(findings) -> dict[str, str]` | Which software component each *file* is, where a detector established it. |
-| `app/engine/correlate.py` | 133-164 | `artefact_keys(f, components) -> set[str]` | The concrete things this finding is attached to. |
-| `app/engine/correlate.py` | 167-191 | `_conflicts(members) -> list[str]` | Disagreements between linked findings, recorded rather than resolved. |
-| `app/engine/correlate.py` | 194-310 | `correlate(findings) -> list[LogicalAsset]` | Link findings into logical assets, mutating none of them. |
-| `app/engine/correlate.py` | 313-321 | `summary(assets) -> dict[str, Any]` | Estate-level roll-up of what correlation established. |
-| `app/engine/correlate.py` | 324-330 | `_basis_counts(assets) -> dict[str, int]` |  |
+| `app/engine/correlate.py` | 63-81 | class `LogicalAsset` | Findings that the evidence says describe one thing. |
+| `app/engine/correlate.py` | 80-81 | `LogicalAsset.to_dict(self) -> dict[str, Any]` |  |
+| `app/engine/correlate.py` | 84-93 | `detector_of(f) -> str` | Which detector produced this finding. |
+| `app/engine/correlate.py` | 96-107 | `_norm_location(location) -> str` | Compare paths by their in-image or in-tree form. |
+| `app/engine/correlate.py` | 110-135 | `_component_map(findings) -> dict[str, str]` | Which software component each *file* is, where a detector established it. |
+| `app/engine/correlate.py` | 138-176 | `artefact_keys(f, components) -> set[str]` | The concrete things this finding is attached to. |
+| `app/engine/correlate.py` | 179-203 | `_conflicts(members) -> list[str]` | Disagreements between linked findings, recorded rather than resolved. |
+| `app/engine/correlate.py` | 206-322 | `correlate(findings) -> list[LogicalAsset]` | Link findings into logical assets, mutating none of them. |
+| `app/engine/correlate.py` | 325-333 | `summary(assets) -> dict[str, Any]` | Estate-level roll-up of what correlation established. |
+| `app/engine/correlate.py` | 336-342 | `_basis_counts(assets) -> dict[str, int]` |  |
 | `app/engine/normalize.py` | 38-45 | `path_class(location) -> str` | Classify a path as production, test or vendored code. |
 | `app/engine/normalize.py` | 56-68 | `criticality_for(f) -> float` | Weight a finding by where its evidence actually lives. |
 | `app/engine/normalize.py` | 71-86 | `group_key(f) -> tuple` | What makes two hits the same cryptographic asset. |
@@ -445,25 +448,25 @@ committed with.
 | `app/knowledge/rules_source.py` | 974-977 | `rules_for(lang) -> list[SourceRule]` |  |
 | `app/knowledge/rules_source.py` | 980-984 | `language_for(path) -> Optional[str]` |  |
 | `app/models.py` | 99-105 | `strongest_assurance(values) -> str` | The highest assurance in a set, defaulting to capability when empty. |
-| `app/models.py` | 109-124 | class `Evidence` | Where and how a finding was observed. |
-| `app/models.py` | 123-124 | `Evidence.to_dict(self) -> dict[str, Any]` |  |
-| `app/models.py` | 128-243 | class `Finding` | One cryptographic artefact, with all the places it was observed. |
-| `app/models.py` | 179-182 | `Finding.refresh_assurance(self) -> None` | Set the finding's assurance from its evidence. |
-| `app/models.py` | 185-190 | `Finding.assurance_breakdown(self) -> dict[str, int]` | How many evidence items sit at each assurance state. |
-| `app/models.py` | 193-195 | `Finding.proves_use(self) -> bool` | Whether anything here shows the algorithm is actually reached. |
-| `app/models.py` | 197-205 | `Finding.fingerprint(self) -> str` | Stable id, so the same artefact merges across detectors and scans. |
-| `app/models.py` | 208-209 | `Finding.occurrences(self) -> int` |  |
-| `app/models.py` | 212-213 | `Finding.primary_location(self) -> str` |  |
-| `app/models.py` | 215-234 | `Finding.merge(self, other) -> None` | Absorb another finding for the same artefact. |
-| `app/models.py` | 236-243 | `Finding.to_dict(self) -> dict[str, Any]` |  |
-| `app/models.py` | 247-255 | class `ScanTarget` | What we were asked to scan. |
-| `app/models.py` | 254-255 | `ScanTarget.to_dict(self) -> dict[str, Any]` |  |
-| `app/models.py` | 259-300 | class `ScanResult` | One complete scan. |
-| `app/models.py` | 270-271 | `ScanResult.duration(self) -> float` |  |
-| `app/models.py` | 273-274 | `ScanResult.add(self, finding) -> None` |  |
-| `app/models.py` | 276-280 | `ScanResult.counts_by_class(self) -> dict[str, int]` |  |
-| `app/models.py` | 282-286 | `ScanResult.counts_by_scanner(self) -> dict[str, int]` |  |
-| `app/models.py` | 288-300 | `ScanResult.to_dict(self) -> dict[str, Any]` |  |
+| `app/models.py` | 109-130 | class `Evidence` | Where and how a finding was observed. |
+| `app/models.py` | 129-130 | `Evidence.to_dict(self) -> dict[str, Any]` |  |
+| `app/models.py` | 134-249 | class `Finding` | One cryptographic artefact, with all the places it was observed. |
+| `app/models.py` | 185-188 | `Finding.refresh_assurance(self) -> None` | Set the finding's assurance from its evidence. |
+| `app/models.py` | 191-196 | `Finding.assurance_breakdown(self) -> dict[str, int]` | How many evidence items sit at each assurance state. |
+| `app/models.py` | 199-201 | `Finding.proves_use(self) -> bool` | Whether anything here shows the algorithm is actually reached. |
+| `app/models.py` | 203-211 | `Finding.fingerprint(self) -> str` | Stable id, so the same artefact merges across detectors and scans. |
+| `app/models.py` | 214-215 | `Finding.occurrences(self) -> int` |  |
+| `app/models.py` | 218-219 | `Finding.primary_location(self) -> str` |  |
+| `app/models.py` | 221-240 | `Finding.merge(self, other) -> None` | Absorb another finding for the same artefact. |
+| `app/models.py` | 242-249 | `Finding.to_dict(self) -> dict[str, Any]` |  |
+| `app/models.py` | 253-261 | class `ScanTarget` | What we were asked to scan. |
+| `app/models.py` | 260-261 | `ScanTarget.to_dict(self) -> dict[str, Any]` |  |
+| `app/models.py` | 265-306 | class `ScanResult` | One complete scan. |
+| `app/models.py` | 276-277 | `ScanResult.duration(self) -> float` |  |
+| `app/models.py` | 279-280 | `ScanResult.add(self, finding) -> None` |  |
+| `app/models.py` | 282-286 | `ScanResult.counts_by_class(self) -> dict[str, int]` |  |
+| `app/models.py` | 288-292 | `ScanResult.counts_by_scanner(self) -> dict[str, int]` |  |
+| `app/models.py` | 294-306 | `ScanResult.to_dict(self) -> dict[str, Any]` |  |
 | `app/netpolicy.py` | 98-99 | class `DestinationRefused` | A destination was rejected by policy. The message is operator-facing. |
 | `app/netpolicy.py` | 103-138 | class `NetPolicy` | What the network sensor is permitted to reach. |
 | `app/netpolicy.py` | 116-129 | `NetPolicy.from_env(cls) -> 'NetPolicy'` |  |
@@ -482,10 +485,18 @@ committed with.
 | `app/orchestrator.py` | 43-44 | class `InvalidSensor` | A requested sensor name is not one this tool has. Operator-facing. |
 | `app/orchestrator.py` | 47-63 | `validate_sensors(sensors) -> list[str]` | Return the requested sensors, or raise naming every unknown one. |
 | `app/orchestrator.py` | 66-72 | `_merge_stats(stats, sstats) -> None` | Fold one sensor's stats in without overwriting the shared blocks. |
-| `app/orchestrator.py` | 75-119 | `_finish(raw, result, stats, profile, qday, progress) -> list[Finding]` | The half of a scan that is the same whatever produced the findings. |
-| `app/orchestrator.py` | 122-238 | `scan_target(path, label, endpoints, sensors, profile, qday, max_files, progress, time_budget, net_policy) -> ScanResult` | Run the selected sensors over one target and return a scored result. |
-| `app/orchestrator.py` | 252-255 | `inspect_image(archive_path) -> dict[str, Any]` | Describe an archive without scanning it, for the console's picker. |
-| `app/orchestrator.py` | 258-339 | `scan_image(archive_path, image, label, profile, qday, progress, time_budget, limits) -> ScanResult` | Scan one image inside one local container archive. |
+| `app/orchestrator.py` | 75-120 | `_finish(raw, result, stats, profile, qday, progress) -> list[Finding]` | The half of a scan that is the same whatever produced the findings. |
+| `app/orchestrator.py` | 148-156 | `_tag_evidence_domain(assets) -> None` |  |
+| `app/orchestrator.py` | 159-164 | `_domain_counts(assets) -> dict[str, int]` |  |
+| `app/orchestrator.py` | 167-185 | `_association(endpoints, stats) -> dict[str, Any]` | Record that the operator put repository and endpoint evidence together. |
+| `app/orchestrator.py` | 188-315 | `scan_target(path, label, endpoints, sensors, profile, qday, max_files, progress, time_budget, net_policy) -> ScanResult` | Run the selected sensors over one target and return a scored result. |
+| `app/orchestrator.py` | 327-342 | `_scrub(obj, prefixes, replacement) -> Any` | Replace a temporary root in every string of a stats tree. |
+| `app/orchestrator.py` | 345-442 | `scan_github(url, ref, label, endpoints, sensors, profile, qday, max_files, progress, time_budget, net_policy, transport, limits) -> ScanResult` | Scan one exact commit of a public GitHub repository. |
+| `app/orchestrator.py` | 449-450 | class `EndpointTargetError` | The endpoint list cannot be scanned as given. Operator-facing. |
+| `app/orchestrator.py` | 453-474 | `validate_endpoints(endpoints) -> list[str]` | Check the syntax of an endpoint list without resolving anything. |
+| `app/orchestrator.py` | 477-538 | `scan_endpoints(endpoints, label, profile, qday, progress, net_policy) -> ScanResult` | Inspect explicitly named TLS endpoints, with no directory involved. |
+| `app/orchestrator.py` | 552-555 | `inspect_image(archive_path) -> dict[str, Any]` | Describe an archive without scanning it, for the console's picker. |
+| `app/orchestrator.py` | 558-640 | `scan_image(archive_path, image, label, profile, qday, progress, time_budget, limits) -> ScanResult` | Scan one image inside one local container archive. |
 | `app/preflight.py` | 31-53 | class `Report` |  |
 | `app/preflight.py` | 35-36 | `Report.add(self, status, name, detail) -> None` |  |
 | `app/preflight.py` | 39-40 | `Report.failures(self) -> int` |  |
@@ -495,17 +506,49 @@ committed with.
 | `app/preflight.py` | 61-66 | `_post(url, payload, timeout)` |  |
 | `app/preflight.py` | 69-134 | `check_demo(rep) -> None` | Everything the demonstration depends on, checked before it is needed. |
 | `app/preflight.py` | 137-296 | `run(base, demo_only) -> int` |  |
+| `app/remote.py` | 100-104 | `_env_int(name, default) -> int` |  |
+| `app/remote.py` | 108-137 | class `RemoteLimits` | Bounds on one remote acquisition. All are enforced, none are advisory. |
+| `app/remote.py` | 128-137 | `RemoteLimits.describe(self) -> dict[str, Any]` |  |
+| `app/remote.py` | 144-154 | class `RemoteError` | A remote acquisition failed or was refused. The message is operator-facing. |
+| `app/remote.py` | 162-175 | class `RepoRef` | A validated public GitHub repository and an optional requested revision. |
+| `app/remote.py` | 170-171 | `RepoRef.full_name(self) -> str` |  |
+| `app/remote.py` | 174-175 | `RepoRef.url(self) -> str` |  |
+| `app/remote.py` | 178-191 | `validate_ref(ref) -> str` | Return ``ref`` stripped, or raise. Empty means the default branch. |
+| `app/remote.py` | 194-261 | `parse_repo_url(url, ref) -> RepoRef` | Validate an operator-supplied repository URL. Refuses anything unusual. |
+| `app/remote.py` | 272-275 | class `Response` |  |
+| `app/remote.py` | 278-280 | class `Transport` |  |
+| `app/remote.py` | 279-280 | `Transport.get(self, url, accept, max_bytes, deadline, sink) -> Response` |  |
+| `app/remote.py` | 283-302 | `_check_url(url) -> tuple[str, str]` | (host, path-with-query) for a URL this module may request, or raise. |
+| `app/remote.py` | 309-331 | class `_PinnedHTTPSConnection` | An HTTPS connection to an address that has already passed policy. |
+| `app/remote.py` | 325-331 | `_PinnedHTTPSConnection.connect(self) -> None` |  |
+| `app/remote.py` | 334-404 | class `HttpsTransport` | The production transport. Every request is vetted and pinned. |
+| `app/remote.py` | 341-404 | `HttpsTransport.get(self, url, accept, max_bytes, deadline, sink) -> Response` |  |
+| `app/remote.py` | 407-422 | `_get(transport, url, accept, max_bytes, deadline, max_redirects, sink) -> Response` | GET with redirects re-vetted at every hop. |
+| `app/remote.py` | 425-444 | `_api_error(resp, what) -> RemoteError` |  |
+| `app/remote.py` | 452-462 | class `Resolution` |  |
+| `app/remote.py` | 461-462 | `Resolution.url(self) -> str` |  |
+| `app/remote.py` | 465-521 | `resolve(ref, transport, limits, deadline) -> Resolution` | Resolve a repository and revision to one exact commit SHA. |
+| `app/remote.py` | 542-560 | class `ExtractStats` |  |
+| `app/remote.py` | 551-552 | `ExtractStats._bump(self, bucket, reason) -> None` |  |
+| `app/remote.py` | 554-560 | `ExtractStats.to_dict(self) -> dict[str, Any]` |  |
+| `app/remote.py` | 563-564 | `_unsafe(msg) -> RemoteError` |  |
+| `app/remote.py` | 567-580 | `_member_parts(name) -> list[str]` | Split a member path, refusing every escape form. |
+| `app/remote.py` | 583-721 | `extract(archive, dest, limits, deadline, on_progress) -> ExtractStats` | Extract a GitHub tarball into ``dest`` under the allowlist policy. |
+| `app/remote.py` | 729-761 | class `Snapshot` | One exact commit, on disk, with everything needed to cite it. |
+| `app/remote.py` | 741-761 | `Snapshot.provenance(self) -> dict[str, Any]` |  |
+| `app/remote.py` | 768-850 | `checkout(ref, transport, limits, progress, workdir) -> Iterator[Snapshot]` | Fetch one commit into a private temporary directory; always clean up. |
 | `app/report.py` | 47-48 | `_e(v) -> str` |  |
 | `app/report.py` | 51-57 | `_bar(count, total, colour) -> str` |  |
 | `app/report.py` | 60-65 | `_optional_row(label, value) -> str` | A table row, or nothing at all when there is nothing to say. |
 | `app/report.py` | 68-84 | `_status_cell(stats) -> str` | Complete or partial, and why. Never silently complete. |
-| `app/report.py` | 87-94 | `_sensor_error_rows(stats) -> str` |  |
-| `app/report.py` | 97-120 | `_refusal_rows(stats) -> str` | Policy refusals: endpoints, filesystem paths and archive members. |
-| `app/report.py` | 123-144 | `_coverage_rows(stats) -> str` | What the scan could and could not read, stated rather than implied. |
-| `app/report.py` | 147-175 | `_correlation_section(findings, stats) -> str` | Logical assets the evidence linked, and where linked evidence disagrees. |
-| `app/report.py` | 178-277 | `_chain_block(f) -> str` | One asset's complete chain: evidence to action, nothing skipped. |
-| `app/report.py` | 280-283 | `_full_inventory(findings) -> str` |  |
-| `app/report.py` | 286-682 | `build(result, summary) -> str` |  |
+| `app/report.py` | 94-146 | `_provenance_rows(stats) -> str` | Where the evidence came from, and which kind of claim each part is. |
+| `app/report.py` | 149-156 | `_sensor_error_rows(stats) -> str` |  |
+| `app/report.py` | 159-182 | `_refusal_rows(stats) -> str` | Policy refusals: endpoints, filesystem paths and archive members. |
+| `app/report.py` | 185-206 | `_coverage_rows(stats) -> str` | What the scan could and could not read, stated rather than implied. |
+| `app/report.py` | 209-237 | `_correlation_section(findings, stats) -> str` | Logical assets the evidence linked, and where linked evidence disagrees. |
+| `app/report.py` | 240-339 | `_chain_block(f) -> str` | One asset's complete chain: evidence to action, nothing skipped. |
+| `app/report.py` | 342-345 | `_full_inventory(findings) -> str` |  |
+| `app/report.py` | 348-745 | `build(result, summary) -> str` |  |
 | `app/scanners/binary.py` | 61-70 | `file_kind(head, path) -> Optional[str]` |  |
 | `app/scanners/binary.py` | 73-109 | `iter_binaries(root, max_files, policy, coverage, state) -> Iterator[tuple[Path, str]]` |  |
 | `app/scanners/binary.py` | 116-174 | `_elf_string_sections(data) -> list[tuple[str, bytes]]` | Return the (name, bytes) of an ELF's string tables. |
@@ -525,9 +568,10 @@ committed with.
 | `app/scanners/certs.py` | 138-187 | `key_usage_purpose(cert) -> tuple[str, str]` | Resolve what a certificate's subject key is for, from its KeyUsage. |
 | `app/scanners/certs.py` | 190-203 | `_key_details(pubkey, rsa, ec, dsa, ed25519) -> tuple[str, Optional[int]]` | Resolve a public key object to (algorithm key, size in bits). |
 | `app/scanners/certs.py` | 206-238 | `_safe_key_details(cert, mods) -> tuple[str, Optional[int], str]` | Resolve the subject key, tolerating algorithms the library cannot load. |
-| `app/scanners/certs.py` | 241-402 | `_parse_certificate(der_or_pem, rel, mods) -> list[Finding]` |  |
-| `app/scanners/certs.py` | 405-451 | `scan_file(path, root, mods, coverage) -> list[Finding]` |  |
-| `app/scanners/certs.py` | 454-477 | `scan(root, max_files, policy) -> tuple[list[Finding], dict]` |  |
+| `app/scanners/certs.py` | 241-258 | `spki_sha256(cert) -> str` | ``spki-sha256:<hex>`` for a certificate's public key, or "". |
+| `app/scanners/certs.py` | 261-423 | `_parse_certificate(der_or_pem, rel, mods) -> list[Finding]` |  |
+| `app/scanners/certs.py` | 426-472 | `scan_file(path, root, mods, coverage) -> list[Finding]` |  |
+| `app/scanners/certs.py` | 475-498 | `scan(root, max_files, policy) -> tuple[list[Finding], dict]` |  |
 | `app/scanners/configs.py` | 97-130 | `iter_config_files(root, max_files, policy, coverage, state) -> Iterator[tuple[Path, str]]` |  |
 | `app/scanners/configs.py` | 133-144 | `scan_file(path, root, kind, coverage) -> list[Finding]` |  |
 | `app/scanners/configs.py` | 147-152 | `config_kind(filename) -> Optional[str]` | Which configuration dialect a filename implies, if any. |
@@ -547,17 +591,19 @@ committed with.
 | `app/scanners/deps.py` | 141-167 | `scan(root, max_files, policy) -> tuple[list[Finding], dict]` |  |
 | `app/scanners/deps.py` | 170-172 | `manifest_kind(filename) -> Optional[str]` | Which ecosystem a manifest filename belongs to, if any. |
 | `app/scanners/deps.py` | 175-247 | `analyse_manifest(text, kind, rel) -> list[Finding]` | Read a manifest held in memory, for callers without a file. |
-| `app/scanners/network.py` | 101-154 | `parse_cipher_suite(name, tls_version) -> dict` | Decompose a negotiated cipher suite into its independent parts. |
-| `app/scanners/network.py` | 157-161 | `_base_context() -> ssl.SSLContext` |  |
-| `app/scanners/network.py` | 164-188 | `_probe_version(dest, version, timeout) -> Optional[dict]` | Try to complete a handshake pinned to one TLS version. |
-| `app/scanners/network.py` | 191-213 | `_find_openssl() -> Optional[str]` | Locate an OpenSSL CLI new enough to offer hybrid PQC groups (3.5+). |
-| `app/scanners/network.py` | 220-225 | `openssl_bin() -> Optional[str]` |  |
-| `app/scanners/network.py` | 228-279 | `_probe_pq_group(dest, timeout) -> tuple[Optional[bool], str]` | Does this endpoint negotiate a hybrid post-quantum key exchange? |
-| `app/scanners/network.py` | 295-329 | `_observe_negotiated_group(dest, timeout) -> tuple[Optional[str], str]` | Read the key-exchange group the server actually chose, if we can. |
-| `app/scanners/network.py` | 332-359 | `_verify_trust(dest, timeout) -> tuple[Optional[bool], str]` | Attempt a *verifying* handshake, separately from the inspecting one. |
-| `app/scanners/network.py` | 362-417 | `_cert_findings(der, endpoint, trust) -> list[Finding]` |  |
-| `app/scanners/network.py` | 420-618 | `scan_endpoint(dest, timeout) -> list[Finding]` | Probe one vetted destination. |
-| `app/scanners/network.py` | 621-665 | `scan(targets, timeout, policy) -> tuple[list[Finding], dict]` | Probe a list of operator-supplied destinations. |
+| `app/scanners/network.py` | 108-161 | `parse_cipher_suite(name, tls_version) -> dict` | Decompose a negotiated cipher suite into its independent parts. |
+| `app/scanners/network.py` | 164-168 | `_base_context() -> ssl.SSLContext` |  |
+| `app/scanners/network.py` | 171-195 | `_probe_version(dest, version, timeout) -> Optional[dict]` | Try to complete a handshake pinned to one TLS version. |
+| `app/scanners/network.py` | 198-220 | `_find_openssl() -> Optional[str]` | Locate an OpenSSL CLI new enough to offer hybrid PQC groups (3.5+). |
+| `app/scanners/network.py` | 227-232 | `openssl_bin() -> Optional[str]` |  |
+| `app/scanners/network.py` | 235-286 | `_probe_pq_group(dest, timeout) -> tuple[Optional[bool], str]` | Does this endpoint negotiate a hybrid post-quantum key exchange? |
+| `app/scanners/network.py` | 302-336 | `_observe_negotiated_group(dest, timeout) -> tuple[Optional[str], str]` | Read the key-exchange group the server actually chose, if we can. |
+| `app/scanners/network.py` | 339-366 | `_verify_trust(dest, timeout) -> tuple[Optional[bool], str]` | Attempt a *verifying* handshake, separately from the inspecting one. |
+| `app/scanners/network.py` | 369-429 | `_cert_findings(der, endpoint, trust) -> list[Finding]` |  |
+| `app/scanners/network.py` | 432-436 | `_name(cert, which) -> str` |  |
+| `app/scanners/network.py` | 439-648 | `scan_endpoint(dest, timeout) -> list[Finding]` | Probe one vetted destination. |
+| `app/scanners/network.py` | 651-708 | `summarise_endpoint(label, findings) -> dict` | One endpoint's facts in one place, each tagged with what it rests on. |
+| `app/scanners/network.py` | 711-762 | `scan(targets, timeout, policy, on_progress) -> tuple[list[Finding], dict]` | Probe a list of operator-supplied destinations. |
 | `app/scanners/source.py` | 45-49 | `_is_comment(line) -> bool` |  |
 | `app/scanners/source.py` | 52-98 | `iter_source_files(root, max_files, policy, coverage, state) -> Iterator[Path]` | Walk a tree, yielding files we know how to read. |
 | `app/scanners/source.py` | 189-198 | `_dotted(node) -> str` | Render ``a.b.c`` from an Attribute/Name chain. |

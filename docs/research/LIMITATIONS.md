@@ -79,6 +79,25 @@ authorised to read, with the console bound to loopback or protected by a token.
   pure-Python parsers with bounded counts and offsets. Fuzzing was limited to
   seeded mutation of synthetic inputs.
 
+## Remote repositories and live endpoints
+
+Full list and rationale: REMOTE_AND_ENDPOINT_TARGETS.md §7.
+
+- **Public GitHub over HTTPS only.** No other Git host, no private
+  repositories, no credentials and no HTTP proxy. GitHub's unauthenticated
+  API rate limit (about 60 requests an hour) applies, and each scan uses two.
+- **One commit's tree, as GitHub archives it.** No submodule contents, no Git
+  LFS objects (pointer files only), no history. Symlinks are not extracted.
+  On a case-insensitive filesystem, paths that differ only by case collide,
+  and the second is skipped, making the scan PARTIAL.
+- **An endpoint fact describes one probe's handshake.** Other clients may
+  negotiate differently, and nothing behind the endpoint is assessed.
+- **Associating an endpoint with a repository verifies nothing.** The two are
+  linked only where an identical public key appears in both.
+- **No accuracy measurement** exists for remote repositories or live
+  endpoints. Detection on a remote snapshot is the same code as on a local
+  tree, and its accuracy on real repositories is as unmeasured as before.
+
 ## Scope
 
 Not built, by design or for time: key-management systems, HSMs, Kubernetes,

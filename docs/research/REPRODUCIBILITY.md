@@ -25,8 +25,16 @@ in `docs/research/baseline/pip-freeze.txt`.
 python -m pytest -q
 ```
 
-Expected at this commit: 865 passed. The suite needs no network access except
-loopback.
+Expected at this commit: 1021 passed (865 before the remote-repository and
+live-endpoint targets). The suite needs no network access except loopback:
+GitHub is replaced by a fake transport (`tests/remotelab.py`) that fails on any
+unregistered request, and TLS probes by fixed results.
+
+The live checks of those targets (one GitHub repository fetch and a local lab
+TLS server) are run by hand, separately, against a throwaway database. They
+are described, with their recorded results, in
+REMOTE_AND_ENDPOINT_TARGETS.md §6 and §8. They are not part of the suite and
+none of the numbers in RESULTS.md depends on them.
 
 ## 3. Every reported number
 

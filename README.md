@@ -33,7 +33,8 @@ confidence:
 | Certificates | X.509, PEM/DER, KeyUsage |
 | Configuration | nginx, sshd, OpenSSL, Java |
 | Container images | OCI layout, OCI tar, `docker save` — replayed layer by layer |
-| TLS endpoints | a live handshake, only against endpoints the operator names |
+| Public GitHub repositories | one exact commit, downloaded as data and scanned by the same sensors as a local tree |
+| TLS endpoints | a live handshake, only against endpoints the operator names — on their own, or associated with a repository scan |
 
 Every finding becomes one distinct asset, classified by what a quantum computer
 does to it, scored with Mosca's inequality, matched to a named post-quantum
@@ -105,7 +106,10 @@ accuracy has not been measured. Details: [Measured accuracy](#measured-accuracy)
 - Binary analysis is ELF only.
 - Purpose resolution is best-effort: *unresolved* is a common, deliberate answer.
 - No KMS, HSM, cloud or Kubernetes integration.
-- A working prototype with 664 tests and CI on three Python versions — not a
+- Remote scanning is public GitHub over HTTPS only; endpoint facts describe one
+  probe's handshake, and associating an endpoint with a repository verifies
+  nothing.
+- A working prototype with 1,021 tests and CI on three Python versions — not a
   deployed product.
 
 The full list: [Known limitations](#known-limitations).
@@ -157,10 +161,13 @@ A single-operator tool that answers that question end to end:
    offline against the official JSON Schema, and rendered in an offline web
    console.
 
-It runs **fully air-gapped**. There are no outbound network requests, no CDN
-assets and no telemetry. The single exception is the network sensor, which
-connects only to endpoints you name **and** that pass the destination policy
-described under [Security](#security).
+Local scans run **fully air-gapped**. There are no outbound network requests,
+no CDN assets and no telemetry. There are two exceptions, and both happen only
+when you ask for them: the network sensor connects only to endpoints you name
+**and** that pass the destination policy described under
+[Security](#security), and a GitHub-repository scan downloads one commit from
+`api.github.com` and `codeload.github.com` and nowhere else (see
+[Remote repositories and live endpoints](#remote-repositories-and-live-endpoints)).
 
 ## Architecture
 
@@ -174,12 +181,15 @@ Rendering instructions and a note on what the diagram deliberately omits are in
 
 Read it left to right in five bands:
 
-1. **Inputs** — a directory or repository, a container image archive, or a TLS
-   endpoint the operator names. All three are local; nothing is fetched.
+1. **Inputs** — a local directory, a public GitHub repository, a container
+   image archive, or TLS endpoints the operator names. A repository is fetched
+   as one commit and becomes an ordinary local directory before any sensor
+   sees it.
 2. **Security and target validation** — every input passes a gate before any
    sensor sees it. The filesystem boundary refuses symlink escapes and vets
    archive members; the destination policy resolves, vets every resolved
-   address, then connects to the vetted literal.
+   address, then connects to the vetted literal; the remote gate pins the
+   revision to a commit SHA and extracts only regular files, under limits.
 3. **Seven discovery sensors** — source, dependency, binary, certificate,
    config, container and network. The network sensor is drawn dashed because it
    is the only one that leaves the machine.
@@ -463,7 +473,9 @@ in `app/config.py` and are overridable per scan from the console.
 ./.venv/bin/pytest
 ```
 
-**664 tests, all passing**, covering:
+**1,021 tests, all passing** at this commit. The per-suite counts below date
+from an earlier release and several have grown since; the three suites added
+for remote repositories and live endpoints are listed last.
 
 | Suite | Tests | What it pins |
 |---|---|---|
@@ -482,6 +494,9 @@ in `app/config.py` and are overridable per scan from the console.
 | `test_cbom.py` | 17 | CBOM structure — **and that the validator rejects malformed documents** |
 | `test_benchmark_harness.py` | 16 | The harness itself: dedupe, one-to-one matching, no double counting |
 | `test_api.py` | 15 | Every HTTP route the console calls, against a temporary database |
+| `test_remote.py` | 105 | GitHub URL and revision validation, resolution to a commit SHA, redirect and address vetting, safe extraction and every limit, cleanup, provenance, remote/local parity — against a fake transport, no network |
+| `test_endpoint_target.py` | 33 | Endpoint policy refusals before any connection, failed handshakes, observed/inferred/undetermined labels, operator association, public-key correlation, offline local scans |
+| `test_api_targets.py` | 18 | The new target kinds through the HTTP API, refusals, and that earlier scan records are kept |
 
 The suite writes to a temporary database, never to `data/`.
 
@@ -555,6 +570,54 @@ dependency, both of which conflict with running air-gapped. So `validate()`
 does a thorough structural check and its output states exactly what it did and
 did not verify.
 
+## Remote repositories and live endpoints
+
+Two target kinds beyond local files, both in the console's target selector
+(*GitHub Repository*, *Live Website / Endpoint*) and the API. Design, security
+controls, verification and limits are in
+[`docs/research/REMOTE_AND_ENDPOINT_TARGETS.md`](docs/research/REMOTE_AND_ENDPOINT_TARGETS.md).
+
+```bash
+# One commit of a public repository, with an endpoint the operator associates with it
+curl -X POST localhost:8000/api/scan -H 'Content-Type: application/json' -d \
+  '{"target_kind":"github","repo_url":"https://github.com/owner/repo","repo_ref":"v1.2.0",
+    "endpoints":["https://service.example"]}'
+
+# Endpoints on their own: HTTPS URLs or host:port
+curl -X POST localhost:8000/api/scan -H 'Content-Type: application/json' -d \
+  '{"target_kind":"endpoint","endpoints":["https://service.example","mail.example:993"]}'
+```
+
+**A GitHub repository** is resolved to an exact commit SHA, downloaded as data
+over a pinned, vetted HTTPS connection to two allowlisted hosts, extracted
+(regular files and directories only) into a private temporary directory, and
+scanned by **the same pipeline as a local directory**, every sensor included.
+The temporary tree is always deleted. Nothing in it is executed, installed or
+built, submodules are not followed, and no GitHub credentials are collected or
+sent. The URL, commit and archive SHA-256 travel into scan history, the report
+and the CBOM, and evidence locations are repository-relative.
+
+**A live endpoint** is probed by the existing network sensor under the
+existing destination policy: TLS versions, the negotiated suite, the
+certificate's key, size and signature algorithm, trust, and hybrid
+post-quantum group support where it can be tested. Nothing is crawled and no
+unnamed port is touched. Every fact is labelled **observed**, **inferred** or
+**not determined**.
+
+**Repository evidence and runtime evidence are kept apart.** Every finding
+carries an evidence domain (`repository`, `runtime` or `image`). An endpoint
+associated with a repository scan is recorded as *operator-asserted*. The tool
+does not assume the code is what the endpoint runs, and links the two only
+where the same certificate public key appears in both.
+
+| Variable | Default | Bounds |
+|---|---|---|
+| `CD_REMOTE_MAX_DOWNLOAD_MB` | `100` | Archive download size |
+| `CD_REMOTE_MAX_UNCOMPRESSED_MB` | `512` | Total bytes extracted (decompression bombs) |
+| `CD_REMOTE_MAX_FILES` | `50000` | Files extracted |
+| `CD_REMOTE_TIMEOUT` | `180` | Seconds for resolve, download and extract together |
+| `CD_REMOTE_MAX_CONCURRENT` | `2` | Concurrent repository downloads |
+
 ## Container images
 
 Point it at a local image archive and it reads what is actually shipped —
@@ -562,7 +625,7 @@ which is where the gap between what a team wrote and what they run is widest.
 A base image nobody chose carries an OpenSSL nobody audited.
 
 ```bash
-# In the console: choose "Container image archive", then Browse.
+# In the console: choose "Container Image", then Browse.
 # Or over the API:
 curl -X POST localhost:8000/api/scan -H 'Content-Type: application/json' \
   -d '{"path": "/path/to/image.tar", "target_kind": "image", "image": "app:1.0"}'
@@ -893,6 +956,22 @@ rebinding.
 Refusals are returned with a reason, not swallowed: one disallowed entry does
 not discard the rest of the scan, and the operator is told about each one.
 
+### Repository acquisition — `app/remote.py`
+
+A repository URL is the other operator-supplied destination, so it gets the
+same treatment as an endpoint and more. Only `https://github.com/<owner>/<repo>`
+is accepted, and a URL carrying credentials is refused. Requests go only to
+`api.github.com` and `codeload.github.com`, each resolved and vetted by the
+destination policy and connected to by its vetted address. The private-network
+relaxation is never honoured on this path, and TLS is verified. Redirects are
+re-vetted at every hop. Extraction writes only regular files and directories:
+a traversal, absolute or foreign-prefix entry aborts the whole archive,
+links and special files are counted and never written, and files are created
+exclusively with `O_NOFOLLOW` and no execute bit. Download size, uncompressed
+size, file count, per-file size, path depth, time and concurrency are all
+bounded. Details:
+[`docs/research/REMOTE_AND_ENDPOINT_TARGETS.md`](docs/research/REMOTE_AND_ENDPOINT_TARGETS.md).
+
 ### Filesystem policy — `app/fspolicy.py`
 
 The scan root is the boundary. `os.walk` does not follow directory symlinks,
@@ -972,6 +1051,16 @@ actively harmful.
   never as a specific classical group.
 - **Reading the actual negotiated group needs OpenSSL 3.5+ locally.** Without
   it the key-exchange mechanism stays unobserved rather than being guessed.
+- **Remote repositories: public GitHub over HTTPS only.** No other Git host, no
+  private repositories, no credentials, no HTTP proxy, and GitHub's
+  unauthenticated rate limit applies. Only one commit's tree is read, as GitHub
+  archives it: no submodule contents, no Git LFS objects, no history.
+- **Associating an endpoint with a repository verifies nothing.** The scanned
+  code is not shown to be what the endpoint runs; the two are linked only on
+  an identical certificate public key.
+- **No accuracy measurement covers remote repositories or live endpoints.**
+  A remote snapshot goes through the same detectors as a local tree, so the
+  synthetic-corpus figures neither improve nor extend to them.
 - **Token access control, not a user system.** There is one shared token, no
   per-user authorization and no audit log. Scan history is a local SQLite file
   with no migrations. This is a single-operator tool.
@@ -1049,7 +1138,7 @@ app/
   cbom.py                   CycloneDX 1.6 emitter and validator
   api.py                    FastAPI routes
   web/                      console (vanilla JS, zero dependencies)
-tests/                      664 tests
+tests/                      1,021 tests
 benchmark/                  labelled corpus, accuracy harness and committed results
 demo/                       synthetic estate fixtures; build.py makes the rest
 docs/architecture/          architecture diagram — editable source and exports

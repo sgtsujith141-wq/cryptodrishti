@@ -10,15 +10,19 @@ CryptoDrishti has three entry points: the web console (`app/api.py`), the
 command line (`app/cli.py`, installed as `cryptodrishti`) and the demo
 launcher (`run.py`). Before this branch the CLI ran the source sensor on its
 own and skipped everything after it (audit A-01). All three now call the same
-two functions in `app/orchestrator.py`, so a scan from any of them produces the
-same inventory (`tests/test_cli_parity.py`).
+functions in `app/orchestrator.py`, so a scan from any of them produces the
+same inventory (`tests/test_cli_parity.py`). Two further entry functions,
+`scan_github()` and `scan_endpoints()`, serve the GitHub-repository and
+live-endpoint target kinds from the console and API; the first acquires one
+commit into a temporary directory and then calls `scan_target()` itself
+(REMOTE_AND_ENDPOINT_TARGETS.md).
 
 ```mermaid
 flowchart LR
     UI["Web console<br/>app/web/*"] -->|POST /api/scan| API["app/api.py"]
     CLI["cryptodrishti scan<br/>app/cli.py"] --> ORCH
     RUN["run.py --seed"] --> ORCH
-    API --> ORCH["orchestrator.scan_target()<br/>orchestrator.scan_image()"]
+    API --> ORCH["orchestrator.scan_target()<br/>orchestrator.scan_image()<br/>orchestrator.scan_github() → scan_target()<br/>orchestrator.scan_endpoints()"]
     ORCH --> STORE[("SQLite<br/>app/store.py")]
     STORE --> API
     STORE --> CBOM["CycloneDX CBOM 1.6 / 1.7<br/>app/cbom.py"]
@@ -45,6 +49,23 @@ flowchart TD
     R --> CMP["completeness.apply()<br/>COMPLETE / PARTIAL / FAILED"]
     CMP --> OUT["ScanResult"]
 ```
+
+A public GitHub repository takes this path in full. `app/remote.py`
+resolves the requested revision to a commit SHA, downloads that commit's
+archive from an allowlisted host over a pinned, policy-vetted HTTPS
+connection, and extracts regular files and directories into a private
+temporary directory. That directory is the scan root. Afterwards the result
+gets the repository URL and commit, temporary paths are scrubbed, and the
+directory is deleted. A standalone endpoint scan runs only the `network`
+branch.
+
+Every finding is labelled with its **evidence domain**: `repository` (the
+file sensors), `runtime` (the network sensor) or `image` (the container
+sensor). Network findings also say whether each fact was `observed`,
+`inferred` or `undetermined`. When endpoints are associated with a directory or
+repository scan, the association is recorded as operator-asserted. Correlation
+links the two domains only on an identical certificate public key
+(`Evidence.artefact`, the SHA-256 of the SubjectPublicKeyInfo).
 
 A container image takes the same path from `normalize` onwards. Only the
 front differs: `scan_image()` reads the archive through `app/container.py`
@@ -143,7 +164,10 @@ page with `offset`/`limit` and report `total_findings` (A-06).
 
 ## 6. What runs offline
 
-Everything except a scan with endpoints. Directory scans, image scans, CBOM
+Everything except a scan with endpoints and a GitHub-repository scan. The
+latter contacts only `api.github.com` and `codeload.github.com`, through the
+same destination vetting as the TLS probe, with the private-network
+relaxation disabled. Directory scans, image scans, CBOM
 generation, reports and the console make no outbound connection: the Phase E
 script disables sockets while running them (`experiments/verify_release.py`).
 The demo self-test no longer contacts a third-party host (A-33).

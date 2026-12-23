@@ -38,10 +38,13 @@ what runs.
   `app/container.py`, which vets every archive member and streams it into
   memory; nothing from an image is ever written to disk. The container sensor
   then reuses the five file-based sensors rather than reimplementing detection.
-- **The TLS probe is the one outbound path.** It is drawn with a dashed border
-  because it is the only sensor that leaves the machine, and only to an
-  endpoint the operator named and the destination policy vetted. Every other
-  sensor is offline.
+- **Two paths leave the machine, and both are dashed.** The TLS probe connects
+  only to an endpoint the operator named and the destination policy vetted.
+  The `remote` gate downloads one commit of a public GitHub repository from
+  two allowlisted hosts, extracts it under an allowlist into a temporary
+  directory, and hands that directory to `fspolicy` like any local path, so a
+  remote repository reaches exactly the same sensors. Every sensor except
+  `network` is offline.
 - **Security sits between input and sensor, not around them.** `fspolicy`,
   `container` and `netpolicy` are gates the target passes through, which is
   where the checks actually are in the code.

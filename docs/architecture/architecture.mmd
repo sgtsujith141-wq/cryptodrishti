@@ -1,9 +1,10 @@
 flowchart LR
-    subgraph IN["Inputs — local only"]
+    subgraph IN["Inputs"]
         direction LR
-        D1["Directory or repository"]
+        D1["Local directory"]
+        D4["Public GitHub repository<br/><i>URL + branch, tag or commit</i>"]
         D2["Container image archive<br/><i>OCI layout · OCI tar · docker save</i>"]
-        D3["TLS endpoint<br/><i>named by the operator</i>"]
+        D3["Live TLS endpoints<br/><i>standalone, or associated<br/>with a repository scan</i>"]
     end
 
     subgraph GATE["Security and target validation"]
@@ -12,6 +13,7 @@ flowchart LR
         G2["container<br/><i>per-member vetting · bounded streaming<br/>nothing extracted to disk</i>"]
         G3["netpolicy<br/><i>resolve → vet every address → connect<br/>to the vetted literal</i>"]
         G4["auth<br/><i>open on loopback; token required<br/>off it, or refuses to start</i>"]
+        G5["remote<br/><i>github.com only · revision → commit SHA<br/>pinned HTTPS · allowlisted extraction<br/>temporary tree, always deleted</i>"]
     end
 
     subgraph SENSE["Discovery sensors"]
@@ -42,6 +44,7 @@ flowchart LR
     end
 
     D1 --> G1
+    D4 --> G5 --> G1
     D2 --> G2
     D3 --> G3
 
@@ -65,13 +68,13 @@ flowchart LR
     classDef out fill:#F8FAFC,stroke:#334155,color:#0F172A
     classDef offline stroke-dasharray: 4 3
 
-    class D1,D2,D3 input
-    class G1,G2,G3,G4 gate
+    class D1,D2,D3,D4 input
+    class G1,G2,G3,G4,G5 gate
     class S1,S2,S3,S4,S5,S6 sensor
     class S7 sensor
     class N1,N2,N3,N4 core
     class P1,A1,X1,X2,V1 out
-    class S7 offline
+    class S7,G5 offline
 
     style IN fill:#FFFFFF,stroke:#CBD5E1
     style GATE fill:#FFFFFF,stroke:#CBD5E1

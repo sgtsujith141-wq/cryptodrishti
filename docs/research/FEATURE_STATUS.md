@@ -20,6 +20,13 @@
 | Container layers: gzip, uncompressed | implemented and tested | |
 | Container layers: zstd | implemented and tested; optional dependency | `test_container_zstd.py`; needs `zstandard` or Python 3.14 |
 | Live TLS endpoints | implemented and tested on loopback | `test_completeness.py`, benchmark `--tls`; PQ-group detection needs OpenSSL 3.5+ |
+| Live endpoints as a standalone target (HTTPS URL or host:port, several per scan) | implemented and tested with mocked probes; checked live against a local lab server | `test_endpoint_target.py`, `test_api_targets.py`; no third-party endpoint probed |
+| Observed / inferred / undetermined label on every network fact | implemented and tested | `test_endpoint_target.py` |
+| Public GitHub repository at a branch, tag or commit, resolved to a commit SHA | implemented and tested with a mocked transport; checked live once | `test_remote.py`, `test_api_targets.py`; REMOTE_AND_ENDPOINT_TARGETS.md §6 |
+| Safe repository acquisition (allowlisted hosts, pinned HTTPS, redirect vetting, allowlist extraction, size/count/time/concurrency limits, cleanup) | implemented and tested | `test_remote.py` |
+| Private repositories, other Git hosts, credentials, proxies | not implemented | by design; REMOTE_AND_ENDPOINT_TARGETS.md §7 |
+| Repository and endpoint in one scan (operator-asserted association) | implemented and tested | linked only on an identical public key; `test_endpoint_target.py` |
+| Evidence domain (repository / runtime / image) on every finding | implemented and tested | console, report, CBOM `evidence:domain` |
 | Data flow / type resolution | not implemented | LIMITATIONS.md |
 
 ## Assessment
@@ -42,7 +49,8 @@
 |---|---|---|
 | CycloneDX CBOM 1.6 and 1.7, schema-validated offline | implemented and tested | `test_standards_and_reporting.py`; Phase E |
 | HTML report | implemented and tested | Phase E |
-| Web console | implemented; tested through the API and by serving its assets | no browser-driven UI tests |
+| Web console | implemented; tested through the API and by serving its assets | no automated browser-driven UI tests; the four target kinds were checked once by hand in a headless browser (REMOTE_AND_ENDPOINT_TARGETS.md §6) |
+| CLI access to GitHub and endpoint targets | not implemented | console and API only |
 | CLI through the shared pipeline | implemented and tested | `test_cli_parity.py` |
 | Differential scans (API, CLI) | implemented and tested | `test_diff.py` |
 | Pagination, no truncation | implemented and tested | 5,050-finding test |
