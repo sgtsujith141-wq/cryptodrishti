@@ -427,8 +427,15 @@ def scan_github(
             {"repository": provenance["url"], "commit": commit}
             if f.extra.get("evidence_domain") == DOMAIN_REPOSITORY else
             {"endpoint": f.primary_location})
+        # Locations are already repository-relative; the scrub is for any
+        # sensor that put an absolute path into free text.
+        f.title = _scrub(f.title, temp_roots, cite)
+        f.detail = _scrub(f.detail, temp_roots, cite)
+        f.extra = _scrub(f.extra, temp_roots, cite)
         for e in f.evidence:
-            e.location = _scrub(e.location, temp_roots, "")
+            e.location = _scrub(e.location, temp_roots, "").lstrip("/")
+            e.snippet = _scrub(e.snippet, temp_roots, cite)
+            e.context = _scrub(e.context, temp_roots, cite)
     result.stats = stats
     completeness.apply(stats, (stats.get("completeness") or {}).get("requested")
                        or list(chosen))

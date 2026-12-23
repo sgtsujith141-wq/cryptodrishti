@@ -650,7 +650,13 @@ def extract(archive: Path, dest: Path, limits: RemoteLimits, deadline: float,
                     raise _unsafe(f"an entry resolves outside the snapshot: {rel_text!r}")
 
                 if member.isdir():
-                    os.makedirs(target, mode=0o755, exist_ok=True)
+                    try:
+                        os.makedirs(target, mode=0o755, exist_ok=True)
+                    except OSError:
+                        # A file already occupies this name (or a parent of
+                        # it): the archive names one path twice.
+                        stats._bump(stats.not_inspected, SKIPPED_DUPLICATE)
+                        continue
                     stats.directories += 1
                     continue
 
@@ -666,11 +672,15 @@ def extract(archive: Path, dest: Path, limits: RemoteLimits, deadline: float,
                                        f"{limits.max_uncompressed_bytes:,} bytes")
                     break
 
-                os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+                try:
+                    os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+                except OSError:
+                    stats._bump(stats.not_inspected, SKIPPED_DUPLICATE)
+                    continue
                 try:
                     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                                  | getattr(os, "O_NOFOLLOW", 0), 0o644)
-                except FileExistsError:
+                except (FileExistsError, IsADirectoryError):
                     stats._bump(stats.not_inspected, SKIPPED_DUPLICATE)
                     continue
                 except OSError:

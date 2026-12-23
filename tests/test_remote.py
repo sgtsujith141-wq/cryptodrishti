@@ -328,6 +328,19 @@ def test_a_symlink_cannot_be_used_to_write_outside(workdir):
     assert not (workdir.parent / "pwned.txt").exists()
 
 
+@pytest.mark.parametrize("entries", [
+    [("a", "file", "x"), ("a/b.py", "file", "y")],        # file, then a child of it
+    [("a", "file", "x"), ("a", "dir")],                   # file, then a directory
+    [("a", "dir"), ("a", "file", "x")],                   # directory, then a file
+])
+def test_conflicting_paths_are_skipped_and_counted_not_fatal(workdir, entries):
+    cm, _ = _checkout(make_tar(entries + [("ok.py", "file", "z=1\n")]), workdir)
+    with cm as snap:
+        assert (snap.root / "ok.py").exists()
+        assert snap.extract.not_inspected.get(remote.SKIPPED_DUPLICATE, 0) >= 1
+    assert _leftovers(workdir) == []
+
+
 def test_file_count_limit_truncates_and_says_so(workdir):
     entries = [(f"f{i}.py", "file", "x=1\n") for i in range(20)]
     cm, _ = _checkout(make_tar(entries), workdir, limits=remote.RemoteLimits(max_files=5))
