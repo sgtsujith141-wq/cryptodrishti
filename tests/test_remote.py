@@ -531,6 +531,7 @@ def test_remote_scan_runs_the_full_pipeline_with_provenance():
     blob = json.dumps(stats) + json.dumps([f.to_dict() for f in result.findings])
     assert "cryptodrishti-remote-" not in blob
     assert stats["scan_root"] == f"{URL}@{SHA}"
+    assert result.duration >= stats["repository"]["fetch_seconds"]
 
     for f in result.findings:
         assert f.extra["evidence_domain"] == "repository"

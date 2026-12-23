@@ -376,6 +376,9 @@ def scan_github(
         if progress:
             progress(18 + int(pct * 0.8), phase, detail)
 
+    # The scan's duration covers acquisition too; a remote scan that reports
+    # only its sensor time understates what it cost to produce.
+    started_at = time.time()
     with remote.checkout(repo_ref, transport=transport, limits=limits,
                          progress=fetch_progress) as snap:
         result = scan_target(
@@ -393,6 +396,7 @@ def scan_github(
     cite = f"{provenance['url']}@{commit}"
     result.target = ScanTarget(kind="github", value=provenance["url"],
                                label=result.target.label)
+    result.started_at = started_at
     stats = _scrub(result.stats, temp_roots, cite)
     stats["scan_root"] = cite
     stats["target_kind"] = "github"
