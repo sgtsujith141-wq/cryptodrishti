@@ -238,6 +238,26 @@ def _safe_key_details(cert, mods) -> tuple[str, Optional[int], str]:
             + (f" (OID {oid})" if oid else "") + ". Reported as unresolved.")
 
 
+def spki_sha256(cert) -> str:
+    """``spki-sha256:<hex>`` for a certificate's public key, or "".
+
+    The subject public key info is the key's identity independent of the
+    certificate wrapped around it, so a renewed certificate over the same key
+    still matches. This is the identity correlation uses to say that a key
+    in a repository is the key a live endpoint served -- an observed equality
+    of bytes, not an assumption that the repository is what is deployed.
+    """
+    try:
+        import hashlib
+        from cryptography.hazmat.primitives import serialization
+        der = cert.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo)
+        return "spki-sha256:" + hashlib.sha256(der).hexdigest()
+    except Exception:
+        return ""
+
+
 def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
     x509, rsa, ec, dsa, ed25519 = mods
     try:
@@ -315,6 +335,7 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
         context=f"{key_alg} key, {sig_name} signature, expires {not_after.date()}",
         snippet=f"subject={subject[:120]}",
         assurance=ASSURANCE_OBSERVED,
+        artefact=spki_sha256(cert),
     )
 
     out = [Finding(

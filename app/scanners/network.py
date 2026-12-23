@@ -38,6 +38,13 @@ from ..models import (
 
 SCANNER = "network"
 
+# What a network finding rests on. Every finding carries one of these in
+# ``extra["observation"]`` so a reader never has to work out from prose
+# whether a statement was seen on the wire or reasoned from what was seen.
+OBSERVED = "observed"        # read off a completed handshake or a served certificate
+INFERRED = "inferred"        # concluded from observations, not itself observed
+UNDETERMINED = "undetermined"  # the probe could not establish it either way
+
 _VERSIONS = [
     ("TLSv1.3", getattr(ssl, "TLSVersion", None) and ssl.TLSVersion.TLSv1_3, "tls1.3"),
     ("TLSv1.2", getattr(ssl, "TLSVersion", None) and ssl.TLSVersion.TLSv1_2, "tls1.2"),
@@ -381,8 +388,11 @@ def _cert_findings(der: bytes, endpoint: str,
     except AttributeError:
         not_after = cert.not_valid_after.replace(tzinfo=dt.timezone.utc)
 
-    from .certs import key_usage_purpose
+    from .certs import key_usage_purpose, spki_sha256
     purpose, purpose_why = key_usage_purpose(cert)
+    spki = spki_sha256(cert)
+    import hashlib as _hashlib
+    cert_sha256 = _hashlib.sha256(der).hexdigest()
 
     trusted, trust_detail = trust
     if trusted is True:
@@ -405,9 +415,11 @@ def _cert_findings(der: bytes, endpoint: str,
         evidence=[Evidence(location=endpoint, symbol=sig_name,
                            technique=TECH_NETWORK, confidence=0.98,
                            context=f"{key_alg}, expires {not_after.date()}",
-                           assurance=ASSURANCE_OBSERVED)],
+                           assurance=ASSURANCE_OBSERVED, artefact=spki)],
         extra={"signature_algorithm": sig_name, "not_after": str(not_after.date()),
-               "format": "X.509",
+               "format": "X.509", "observation": OBSERVED,
+               "certificate_sha256": cert_sha256, "spki_sha256": spki,
+               "subject": _name(cert, "subject"), "issuer": _name(cert, "issuer"),
                # Observation and trust are two separate facts and are reported
                # as two separate fields. The inspecting handshake deliberately
                # disables verification; this value comes from a second,
@@ -415,6 +427,13 @@ def _cert_findings(der: bytes, endpoint: str,
                "trust_verified": trusted,
                "trust_detail": trust_detail},
     )]
+
+
+def _name(cert, which: str) -> str:
+    try:
+        return getattr(cert, which).rfc4514_string()[:200]
+    except Exception:
+        return ""
 
 
 def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
@@ -475,7 +494,8 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                                assurance=ASSURANCE_OBSERVED)],
             extra={"protocol_type": "tls", "version": label,
                    "cipher_suites": [res["cipher"]] if res["cipher"] else [],
-                   "determines_quantum_exposure": False, **probe_extra},
+                   "determines_quantum_exposure": False,
+                   "observation": OBSERVED, **probe_extra},
         ))
 
     if not accepted:
@@ -487,7 +507,8 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
             rule_id="net.unreachable",
             evidence=[Evidence(location=endpoint, technique=TECH_NETWORK,
                                confidence=0.9, assurance=ASSURANCE_OBSERVED)],
-            extra=dict(probe_extra),
+            extra={**probe_extra, "observation": OBSERVED,
+                   "versions_tested": [v[0] for v in _VERSIONS if v[1] is not None]},
         )]
 
     # ---- 2. cipher suite, decomposed ------------------------------------
@@ -508,7 +529,8 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
             extra={"protocol_type": "tls", "cipher_suites": [suite],
                    "suite_encodes_key_exchange": parsed["encodes_kex"],
                    "suite_key_exchange": parsed["kex"],
-                   "suite_authentication": parsed["auth"], **probe_extra},
+                   "suite_authentication": parsed["auth"],
+                   "observation": OBSERVED, **probe_extra},
         ))
 
         # Key exchange and authentication are separate assets, and only exist
@@ -527,7 +549,7 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                 evidence=[Evidence(location=endpoint, symbol=parsed["kex_label"],
                                    technique=TECH_NETWORK, confidence=0.95,
                                    context=suite, assurance=ASSURANCE_OBSERVED)],
-                extra={**probe_extra},
+                extra={**probe_extra, "observation": OBSERVED},
             ))
         if parsed["auth"] and parsed["auth"] != "unknown":
             findings.append(Finding(
@@ -543,7 +565,7 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                 evidence=[Evidence(location=endpoint, symbol=parsed["auth_label"],
                                    technique=TECH_NETWORK, confidence=0.95,
                                    context=suite, assurance=ASSURANCE_OBSERVED)],
-                extra={**probe_extra},
+                extra={**probe_extra, "observation": OBSERVED},
             ))
 
     # ---- 3. key exchange group ------------------------------------------
@@ -552,11 +574,13 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
     obsolete = OBSOLETE_PQ_GROUPS.get(pq_note)
 
     if supports_pq is True and obsolete:
+        observation = OBSERVED
         algorithm, title, confidence = "unknown", \
             "Pre-standard post-quantum group negotiated", 0.9
         detail = (f"Negotiated {pq_note}, a {obsolete}. This is not the standardised "
                   f"hybrid group and should be migrated to X25519MLKEM768.")
     elif supports_pq is True:
+        observation = OBSERVED
         algorithm, title, confidence = "x25519-ml-kem-768", \
             "Hybrid post-quantum key exchange negotiated", 0.97
         detail = (f"Negotiated {pq_note} when the probe offered it. This shows the "
@@ -568,6 +592,7 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
     elif supports_pq is False and observed_group:
         # We offered hybrid, it was declined, AND we separately read what the
         # server actually chose. Only now can a specific mechanism be named.
+        observation = OBSERVED
         algorithm = _GROUP_ALGORITHMS.get(observed_group.lower(), "unknown")
         title = f"Classical key exchange observed: {observed_group}"
         confidence = 0.95
@@ -576,7 +601,9 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                   f"decryptable once a CRQC exists.")
     elif supports_pq is False:
         # The honest state. We know a hybrid group was refused; we did not see
-        # what replaced it, so we do not name one.
+        # what replaced it, so we do not name one. "Classical" is a conclusion
+        # from the refusal, so it is labelled as an inference.
+        observation = INFERRED
         algorithm, title, confidence = "unknown", \
             "No hybrid key exchange; specific mechanism not observed", 0.85
         detail = (f"The endpoint declined every hybrid post-quantum group we offered, "
@@ -585,6 +612,7 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                   f"observed ({observed_how}), so none is named: a refused probe "
                   f"shows what was not accepted, never what was.")
     else:
+        observation = UNDETERMINED
         algorithm, title, confidence = "unknown", \
             "Post-quantum support not determined", 0.5
         detail = (f"Could not test hybrid key exchange ({pq_note}). Reported as "
@@ -605,6 +633,8 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
                "observed_group": observed_group,
                "observed_group_source": observed_how,
                "mechanism_observed": bool(observed_group) or supports_pq is True,
+               "observation": observation,
+               "pq_groups_offered": list(PQ_GROUPS) if supports_pq is not None else [],
                **probe_extra},
     ))
 
@@ -618,8 +648,69 @@ def scan_endpoint(dest: Destination, timeout: float = 4.0) -> list[Finding]:
     return findings
 
 
+def summarise_endpoint(label: str, findings: list[Finding]) -> dict:
+    """One endpoint's facts in one place, each tagged with what it rests on.
+
+    Built only from the findings above, so it can never say more than they
+    do. ``observed`` holds what a completed handshake or a served certificate
+    showed; ``inferred`` what was concluded from that; ``undetermined`` what
+    the probe could not establish.
+    """
+    out: dict = {"endpoint": label, "observed": {}, "inferred": {},
+                 "undetermined": []}
+    obs, inf = out["observed"], out["inferred"]
+    for f in findings:
+        x = f.extra or {}
+        if f.rule_id == "net.unreachable":
+            out["reachable"] = False
+            out["undetermined"].append("no TLS handshake completed on any tested version")
+        elif f.rule_id == "net.tlsversion":
+            obs.setdefault("tls_versions_accepted", []).append(x.get("version"))
+        elif f.rule_id == "net.ciphersuite":
+            obs["cipher_suite"] = (x.get("cipher_suites") or [None])[0]
+            if x.get("suite_encodes_key_exchange"):
+                obs["suite_key_exchange"] = x.get("suite_key_exchange")
+            if x.get("suite_authentication"):
+                obs["suite_authentication"] = x.get("suite_authentication")
+        elif f.rule_id == "net.pqgroup":
+            basis = x.get("observation")
+            if basis == OBSERVED:
+                if x.get("pq_supported"):
+                    obs["hybrid_pq_group_negotiated"] = x.get("pq_group")
+                if x.get("observed_group"):
+                    obs["key_exchange_group"] = x.get("observed_group")
+            elif basis == INFERRED:
+                inf["key_exchange"] = ("classical: every hybrid post-quantum group "
+                                       "offered was declined; the specific group was "
+                                       "not observed")
+            else:
+                out["undetermined"].append(
+                    "hybrid post-quantum key exchange support (" +
+                    str(f.evidence[0].context if f.evidence else "not tested") + ")")
+        elif f.rule_id == "net.cert":
+            obs["certificate"] = {
+                "public_key": f.algorithm, "key_bits": f.key_size,
+                "signature_algorithm": x.get("signature_algorithm"),
+                "not_after": x.get("not_after"),
+                "spki_sha256": x.get("spki_sha256"),
+            }
+            if x.get("trust_verified") is None:
+                out["undetermined"].append("certificate trust")
+            else:
+                obs["certificate"]["trusted"] = x.get("trust_verified")
+    out.setdefault("reachable", True)
+    # What a handshake shows is what *this probe* negotiated. Clients offering
+    # different parameters may negotiate differently, and nothing here says
+    # anything about the systems behind the endpoint.
+    out["scope"] = ("facts describe what this probe negotiated with the endpoint; "
+                    "clients offering different parameters may negotiate "
+                    "differently, and systems behind the endpoint are not assessed")
+    return out
+
+
 def scan(targets: list[str], timeout: float = 4.0,
-         policy: Optional[NetPolicy] = None) -> tuple[list[Finding], dict]:
+         policy: Optional[NetPolicy] = None,
+         on_progress=None) -> tuple[list[Finding], dict]:
     """Probe a list of operator-supplied destinations.
 
     Every destination is vetted before a socket is opened. Refusals are
@@ -634,7 +725,10 @@ def scan(targets: list[str], timeout: float = 4.0,
     ok = 0
     errors: list[dict[str, str]] = []
     unreachable: list[str] = []
-    for dest in accepted:
+    summaries: list[dict] = []
+    for i, dest in enumerate(accepted):
+        if on_progress:
+            on_progress(i, len(accepted), dest.label)
         try:
             found = scan_endpoint(dest, timeout)
         except Exception as exc:
@@ -642,6 +736,7 @@ def scan(targets: list[str], timeout: float = 4.0,
                            "error": f"{type(exc).__name__}: {exc}"})
             continue
         findings.extend(found)
+        summaries.append(summarise_endpoint(dest.label, found))
         # An endpoint that never completed a handshake was requested and not
         # inspected. It keeps its `net.unreachable` finding -- that is a real
         # observation -- but it is not counted as probed, and the scan that
@@ -655,6 +750,8 @@ def scan(targets: list[str], timeout: float = 4.0,
         "endpoints_requested": len([t for t in targets if t and t.strip()]),
         "endpoints_probed": ok,
         "network_policy": policy.describe(),
+        "endpoints_accepted": [d.label for d in accepted],
+        "endpoint_summaries": summaries,
     }
     if refused:
         stats["endpoints_refused"] = refused

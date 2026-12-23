@@ -17,7 +17,12 @@ links, not a merge.
 * the same file inside the same container layer;
 * the same software component, where a detector actually identified the
   component -- an OpenSSL version banner in a binary, or a named dependency
-  in a manifest.
+  in a manifest;
+* the same public key, identified by the SHA-256 of its subject public key
+  info -- a certificate committed to a repository and the certificate a live
+  endpoint served are linked only when their key bytes are identical. An
+  operator associating an endpoint with a repository never links anything by
+  itself; it only puts both sets of evidence in one scan.
 
 **What does not.** The same algorithm name. An estate uses AES in forty
 unrelated places; calling them one asset because they share a string would
@@ -156,6 +161,13 @@ def artefact_keys(f: Finding, components: dict[str, str]) -> set[str]:
         component = components.get(location)
         if component:
             keys.add(f"component:{component}")
+
+    for e in f.evidence:
+        # A content identity is the same artefact wherever it was seen: a
+        # file path and a host:port can share one, which is the only way
+        # repository and runtime evidence are ever linked.
+        if e.artefact:
+            keys.add(f"key:{e.artefact}")
 
     library = (f.extra or {}).get("library")
     if library:

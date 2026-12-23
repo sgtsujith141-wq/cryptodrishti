@@ -119,6 +119,12 @@ class Evidence:
     # What this single observation establishes. Defaults to the weakest state
     # so a detector that forgets to set it under-claims rather than over-claims.
     assurance: str = ASSURANCE_CAPABILITY
+    # A content identity for the artefact this evidence is attached to, when
+    # the detector holds one -- for a certificate, the SHA-256 of its subject
+    # public key info. It is what lets a key file in a repository and the key
+    # a live endpoint served be recognised as the same key without assuming
+    # that the repository is what the endpoint runs.
+    artefact: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
