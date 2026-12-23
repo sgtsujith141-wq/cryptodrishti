@@ -547,6 +547,31 @@ def _is_library_component(f: Finding) -> bool:
         "dep.library", "bin.version", "container.env")
 
 
+def _add_provenance_properties(comp: dict[str, Any], f: Finding) -> None:
+    """Which kind of claim this component is, and where it came from.
+
+    Repository evidence and runtime evidence are different claims: what a
+    tree contains, against what a live endpoint negotiated. Every component
+    says which one it is, and a remote repository's components name the
+    exact commit they were read from.
+    """
+    extra = f.extra or {}
+    props = comp.setdefault("properties", [])
+    if extra.get("evidence_domain"):
+        props.append({"name": "evidence:domain", "value": str(extra["evidence_domain"])})
+    if extra.get("observation"):
+        props.append({"name": "evidence:basis", "value": str(extra["observation"])})
+    prov = extra.get("provenance") or {}
+    if prov.get("repository"):
+        props.append({"name": "provenance:repository", "value": str(prov["repository"])})
+    if prov.get("commit"):
+        props.append({"name": "provenance:commit", "value": str(prov["commit"])})
+    for e in f.evidence:
+        if e.artefact:
+            props.append({"name": "evidence:publicKeyIdentity", "value": e.artefact})
+            break
+
+
 def _library_component(f: Finding) -> dict[str, Any]:
     """A CycloneDX `library` component, which is what these actually are."""
     extra = f.extra or {}
@@ -576,6 +601,7 @@ def _library_component(f: Finding) -> dict[str, Any]:
         comp["properties"].append(
             {"name": "detection:ecosystem", "value": str(extra["ecosystem"])})
     _add_container_properties(comp, f)
+    _add_provenance_properties(comp, f)
     return comp
 
 
@@ -620,6 +646,8 @@ def component_for(f: Finding, refs: Optional[dict[str, str]] = None,
         comp["properties"].append(
             {"name": "certificate:trustVerified",
              "value": str(f.extra["trust_verified"]).lower()})
+
+    _add_provenance_properties(comp, f)
 
     # Container provenance. Carried as properties, which is the CycloneDX
     # sanctioned place for data the spec has no field for, so a consumer that
@@ -772,6 +800,36 @@ def _metadata_properties(result: ScanResult, findings: list[Finding]
             {"name": "assessment:qdayCaveat", "value": str(qday.get("caveat", ""))[:600]},
         ])
 
+    repo = stats.get("repository") or {}
+    if repo:
+        props.extend([
+            {"name": "repository:provider", "value": str(repo.get("provider", ""))},
+            {"name": "repository:url", "value": str(repo.get("url", ""))},
+            {"name": "repository:commit", "value": str(repo.get("commit", ""))},
+            {"name": "repository:requestedRef",
+             "value": str(repo.get("requested_ref") or "")},
+            {"name": "repository:refType", "value": str(repo.get("ref_type") or "")},
+            {"name": "repository:archiveSha256",
+             "value": str(repo.get("archive_sha256") or "")},
+            {"name": "repository:filesExtracted",
+             "value": str((repo.get("extraction") or {}).get("files_extracted", 0))},
+            {"name": "repository:executedCode", "value": "false"},
+        ])
+    for summary in (stats.get("endpoint_summaries") or [])[:16]:
+        props.append({"name": "endpoint:probed", "value": str(summary.get("endpoint"))})
+    assoc = stats.get("endpoint_association") or {}
+    if assoc:
+        props.extend([
+            {"name": "association:endpoints",
+             "value": ", ".join(assoc.get("endpoints") or [])[:400]},
+            {"name": "association:basis", "value": str(assoc.get("basis"))},
+            {"name": "association:verifiedDeployment", "value": "false"},
+            {"name": "association:publicKeyMatches",
+             "value": str(assoc.get("key_matches", 0))},
+        ])
+    for domain, n in sorted((stats.get("evidence_domains") or {}).items()):
+        props.append({"name": f"evidence:{domain}Components", "value": str(n)})
+
     correlation = stats.get("correlation") or {}
     if correlation:
         props.append({"name": "correlation:logicalAssets",
@@ -779,6 +837,13 @@ def _metadata_properties(result: ScanResult, findings: list[Finding]
         props.append({"name": "correlation:correlatedFindings",
                       "value": str(correlation.get("correlated_findings", 0))})
     return props
+
+
+def _target_description(result: ScanResult) -> str:
+    repo = (result.stats or {}).get("repository") or {}
+    if repo.get("commit"):
+        return f"{result.target.kind}: {repo.get('url')} at commit {repo['commit']}"
+    return f"{result.target.kind}: {result.target.value}"
 
 
 def build(result: ScanResult, findings: Optional[Iterable[Finding]] = None,
@@ -823,7 +888,7 @@ def build(result: ScanResult, findings: Optional[Iterable[Finding]] = None,
                 "type": "application",
                 "bom-ref": f"target/{result.id}",
                 "name": result.target.label or result.target.value,
-                "description": f"{result.target.kind}: {result.target.value}",
+                "description": _target_description(result),
             },
             "properties": _metadata_properties(result, findings),
         },

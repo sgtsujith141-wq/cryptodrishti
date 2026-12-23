@@ -5,7 +5,8 @@ progress; the alternative -- a synchronous request that blocks for thirty
 seconds -- is unusable in a live demonstration.
 
 Every route is local. The application makes no outbound network connections
-except when a scan explicitly probes a host the operator named.
+except when a scan explicitly probes a host the operator named, or downloads
+one commit of a public GitHub repository the operator named (app/remote.py).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from . import (
     assessment, auth, cbom, completeness, config, container, fspolicy,
-    netpolicy, orchestrator, report, store,
+    netpolicy, orchestrator, remote, report, store,
 )
 from .assessment import AssetOverride, InvalidOverride
 from .container import ContainerError
@@ -96,7 +97,9 @@ async def _require_token(request: Request, call_next):
 # --------------------------------------------------------------------------
 
 class ScanRequest(BaseModel):
-    path: str
+    # Required for a directory or an image; unused for a remote repository or
+    # a standalone endpoint, which have no local path.
+    path: str = Field("", max_length=4096)
     label: str = Field("", max_length=200)
     profile: str = recommend.PROFILE_GENERAL
     max_files: int = Field(0, ge=0, le=config.MAX_FILES)
@@ -107,8 +110,12 @@ class ScanRequest(BaseModel):
     # A container archive is a different kind of target, not a directory with
     # an odd name, so it is selected explicitly rather than sniffed. `image`
     # names which manifest to read when the archive holds more than one.
-    target_kind: Literal["directory", "image"] = "directory"
+    target_kind: Literal["directory", "image", "github", "endpoint"] = "directory"
     image: str = Field("", max_length=300)
+    # A public GitHub repository and an optional branch, tag or commit. The
+    # revision is resolved to an exact commit SHA before anything is fetched.
+    repo_url: str = Field("", max_length=512)
+    repo_ref: str = Field("", max_length=255)
 
 
 class QDayRequest(BaseModel):
@@ -165,6 +172,17 @@ def _run_scan(scan_id: str, req: ScanRequest) -> None:
                 req.path, image=req.image, label=req.label,
                 profile=req.profile, progress=progress,
             )
+        elif req.target_kind == "github":
+            result = orchestrator.scan_github(
+                req.repo_url, req.repo_ref, label=req.label,
+                endpoints=req.endpoints, sensors=req.sensors,
+                profile=req.profile, max_files=req.max_files, progress=progress,
+            )
+        elif req.target_kind == "endpoint":
+            result = orchestrator.scan_endpoints(
+                req.endpoints, label=req.label, profile=req.profile,
+                progress=progress,
+            )
         else:
             result = orchestrator.scan_target(
                 req.path,
@@ -186,11 +204,13 @@ def _run_scan(scan_id: str, req: ScanRequest) -> None:
                  complete=result.stats.get("complete", True),
                  completeness=result.stats.get("completeness"),
                  warnings=_scan_warnings(result.stats))
-    except (PathRefused, ContainerError) as exc:
+    except (PathRefused, ContainerError, remote.RemoteError,
+            orchestrator.EndpointTargetError) as exc:
         # A policy refusal or an unreadable archive is the operator's problem
         # to fix, and the message names what to do, so it is reported verbatim
         # rather than flattened into a generic error.
-        _set_job(scan_id, state="error", error=str(exc), refused=True)
+        _set_job(scan_id, state="error", error=str(exc), refused=True,
+                 error_kind=getattr(exc, "kind", None))
     except Exception as exc:
         # The operator gets the error class, the message and a reference; the
         # traceback goes to the server log. Shipping internal paths and frames
@@ -223,6 +243,28 @@ def _container_summary(stats: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _provenance_summary(stats: dict[str, Any]) -> dict[str, Any]:
+    """Where the evidence came from: repository revision, endpoints, domains."""
+    out: dict[str, Any] = {}
+    repo = stats.get("repository")
+    if repo:
+        out["repository"] = {k: repo.get(k) for k in (
+            "provider", "url", "owner", "repository", "requested_ref", "ref_type",
+            "commit", "archive_sha256", "archive_bytes", "fetched_at")}
+        out["repository"]["files_extracted"] = (repo.get("extraction") or {}).get(
+            "files_extracted")
+    if stats.get("endpoint_summaries") is not None:
+        out["endpoints"] = stats.get("endpoint_summaries") or []
+    if stats.get("endpoint_association"):
+        out["association"] = stats["endpoint_association"]
+    if stats.get("evidence_domains"):
+        out["evidence_domains"] = stats["evidence_domains"]
+        out["domain_meaning"] = {k: orchestrator.DOMAIN_MEANING[k]
+                                 for k in stats["evidence_domains"]
+                                 if k in orchestrator.DOMAIN_MEANING}
+    return out
+
+
 def _scan_warnings(stats: dict[str, Any]) -> list[str]:
     """Everything the operator must know before trusting this inventory.
 
@@ -232,6 +274,10 @@ def _scan_warnings(stats: dict[str, Any]) -> list[str]:
     the result rather than being left in the stats for someone to find.
     """
     out: list[str] = list(stats.get("incomplete_reasons") or [])
+    assoc = stats.get("endpoint_association")
+    if assoc:
+        out.append("endpoints were associated with this scan by the operator; the "
+                   "tool has not verified that the scanned code is what they run")
     for name, message in (stats.get("sensor_errors") or {}).items():
         out.append(f"sensor '{name}' failed: {message}")
     for refusal in (stats.get("endpoints_refused") or []):
@@ -254,37 +300,70 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
     # Vet the target synchronously so a bad one is a 400 the operator sees
     # immediately, not a background job that fails a second later. For an
     # image this also settles the manifest question up front: an ambiguous
-    # archive is rejected here, with the available images named.
-    try:
-        root = fspolicy.resolve_root(req.path)
-    except PathRefused as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    # archive is rejected here, with the available images named. A remote
+    # repository or endpoint is checked for syntax and policy here; nothing
+    # is resolved or fetched until the background job runs.
     if req.profile not in recommend.PROFILES:
         raise HTTPException(status_code=400,
                             detail=f"unknown profile {req.profile!r}; valid: "
                                    f"{', '.join(recommend.PROFILES)}")
-    if req.target_kind == "directory":
+    if req.target_kind in ("directory", "github"):
         try:
             orchestrator.validate_sensors(req.sensors)
         except orchestrator.InvalidSensor as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-    if req.target_kind == "image":
+    if req.target_kind == "github":
         try:
-            archive = container.open_archive(root)
-            try:
-                container.select_image(archive, req.image)
-            finally:
-                archive.close()
-        except ContainerError as exc:
+            repo = remote.parse_repo_url(req.repo_url, req.repo_ref)
+        except remote.RemoteError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        if req.endpoints:
+            try:
+                orchestrator.validate_endpoints(req.endpoints)
+            except orchestrator.EndpointTargetError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        result = ScanResult(target=ScanTarget(kind="github", value=repo.url))
+        label = req.label or repo.full_name
+    elif req.target_kind == "endpoint":
+        try:
+            cleaned = orchestrator.validate_endpoints(req.endpoints)
+        except orchestrator.EndpointTargetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        result = ScanResult(target=ScanTarget(kind="endpoint", value=", ".join(cleaned)))
+        label = req.label or (cleaned[0] if len(cleaned) == 1
+                              else f"{len(cleaned)} endpoints")
+    else:
+        if not req.path.strip():
+            # An empty path would resolve to the server's working directory,
+            # which is never what the operator meant to scan.
+            raise HTTPException(status_code=400,
+                                detail="A local path to scan is required.")
+        try:
+            root = fspolicy.resolve_root(req.path)
+        except PathRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if req.target_kind == "image":
+            try:
+                archive = container.open_archive(root)
+                try:
+                    container.select_image(archive, req.image)
+                finally:
+                    archive.close()
+            except ContainerError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        elif req.endpoints:
+            try:
+                orchestrator.validate_endpoints(req.endpoints)
+            except orchestrator.EndpointTargetError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        kind = "image" if req.target_kind == "image" else "repository"
+        result = ScanResult(target=ScanTarget(kind=kind, value=str(root)))
+        label = req.label or (req.image or root.name)
 
-    kind = "image" if req.target_kind == "image" else "repository"
-    result = ScanResult(target=ScanTarget(kind=kind, value=str(root)))
     scan_id = result.id
     _set_job(scan_id, state="queued", progress=0, phase="Queued",
-             target_kind=req.target_kind,
-             label=req.label or (req.image or root.name))
+             target_kind=req.target_kind, label=label)
     threading.Thread(target=_run_scan, args=(scan_id, req), daemon=True).start()
     return {"scan_id": scan_id}
 
@@ -404,6 +483,7 @@ def scan_payload(scan_id: str, min_score: float = 0.0, quantum_class: str = "",
         "correlation": stats.get("correlation") or {},
         "logical_assets": stats.get("logical_assets") or [],
         "container": _container_summary(stats),
+        "provenance": _provenance_summary(stats),
     }
 
 
@@ -921,6 +1001,12 @@ def meta() -> dict[str, Any]:
             "reason_unavailable": schema_validation.unavailable_reason(),
             "schema": schema_validation.provenance(),
         },
+        "remote": {
+            "providers": ["github"],
+            "scope": "public GitHub repositories over HTTPS",
+            "limits": remote.RemoteLimits().describe(),
+        },
+        "target_kinds": ["directory", "github", "endpoint", "image"],
         "container_formats": container.SUPPORTED_FORMATS,
         "container_suffixes": list(container.SUPPORTED_SUFFIXES),
     }

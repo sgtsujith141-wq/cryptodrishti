@@ -84,6 +84,68 @@ def _status_cell(stats: dict[str, Any]) -> str:
             f"absence in the estate.</div>")
 
 
+_DOMAIN_LABEL = {
+    "repository": "Repository evidence (static: what the files contain)",
+    "runtime": "Runtime evidence (live TLS: what an endpoint negotiated)",
+    "image": "Container image evidence (static: what the layers contain)",
+}
+
+
+def _provenance_rows(stats: dict[str, Any]) -> str:
+    """Where the evidence came from, and which kind of claim each part is."""
+    rows: list[str] = []
+    repo = stats.get("repository") or {}
+    if repo:
+        ext = repo.get("extraction") or {}
+        rows.append(
+            "<tr><td><strong>Repository</strong></td><td>"
+            f"<span class='mono'>{_e(repo.get('url', ''))}</span>"
+            f"<div class='muted'>requested {_e(repo.get('requested_ref') or '—')} "
+            f"({_e(repo.get('ref_type') or '')}), resolved to commit</div>"
+            f"<span class='mono'>{_e(repo.get('commit', ''))}</span>"
+            f"<div class='muted'>archive SHA-256 {_e(repo.get('archive_sha256', ''))}, "
+            f"{int(repo.get('archive_bytes') or 0):,} bytes; "
+            f"{int(ext.get('files_extracted') or 0):,} regular files extracted. "
+            "No repository code was executed, no dependency was installed and no "
+            "submodule was followed. File locations are relative to the "
+            "repository root at this commit.</div></td></tr>")
+    domains = stats.get("evidence_domains") or {}
+    if domains:
+        items = "".join(
+            f"<li>{_e(_DOMAIN_LABEL.get(d, d))}: <strong>{n:,}</strong> asset(s)</li>"
+            for d, n in sorted(domains.items()))
+        rows.append("<tr><td><strong>Evidence domains</strong></td>"
+                    f"<td><ul class='reasons'>{items}</ul></td></tr>")
+    assoc = stats.get("endpoint_association") or {}
+    if assoc:
+        rows.append(
+            "<tr><td><strong>Endpoint association</strong></td><td>"
+            f"<span class='mono'>{_e(', '.join(assoc.get('endpoints') or []))}</span>"
+            f"<div class='muted'>{_e(assoc.get('note', ''))} Public-key matches "
+            f"between repository and endpoint: {int(assoc.get('key_matches') or 0)}."
+            "</div></td></tr>")
+    for summary in (stats.get("endpoint_summaries") or [])[:16]:
+        obs = summary.get("observed") or {}
+        inf = summary.get("inferred") or {}
+        und = summary.get("undetermined") or []
+        parts = []
+        if obs:
+            parts.append("<div><strong>Observed:</strong> " + _e("; ".join(
+                f"{k.replace('_', ' ')} = {v}" for k, v in obs.items())) + "</div>")
+        if inf:
+            parts.append("<div><strong>Inferred:</strong> " + _e("; ".join(
+                f"{k.replace('_', ' ')}: {v}" for k, v in inf.items())) + "</div>")
+        if und:
+            parts.append("<div><strong>Not determined:</strong> "
+                         + _e("; ".join(und)) + "</div>")
+        rows.append(
+            f"<tr><td><strong>Endpoint</strong><div class='mono small'>"
+            f"{_e(summary.get('endpoint', ''))}</div></td>"
+            f"<td class='small'>{''.join(parts)}"
+            f"<div class='muted'>{_e(summary.get('scope', ''))}</div></td></tr>")
+    return "".join(rows)
+
+
 def _sensor_error_rows(stats: dict[str, Any]) -> str:
     errors = stats.get("sensor_errors") or {}
     if not errors:
@@ -622,6 +684,7 @@ inventory whose gaps are not stated reads as though it had none.</p>
 <table>
   <tr><td style="width:34%"><strong>Target</strong></td>
       <td class="mono">{_e(result.target.value)}<div class="muted">{_e(result.target.kind)}</div></td></tr>
+  {_provenance_rows(stats)}
   <tr><td><strong>Status</strong></td>
       <td>{_status_cell(stats)}</td></tr>
   <tr><td><strong>Sensors run</strong></td><td class="mono">{_e(sensors)}</td></tr>

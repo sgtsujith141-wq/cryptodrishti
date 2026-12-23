@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from . import assessment as A
-from . import completeness, config, fspolicy
+from . import completeness, config, fspolicy, netpolicy, remote
 from .container import ArchiveLimits, ContainerError
 from .engine import correlate, normalize, recommend, risk
 from .fspolicy import FsPolicy, PathRefused
@@ -114,9 +114,75 @@ def _finish(raw: list[Finding], result: ScanResult, stats: dict[str, Any],
         assets, qday or risk.QDayModel(), overrides, profile=profile)
     stats["profile"] = profile
 
+    _tag_evidence_domain(assets)
     result.findings = assets
     result.stats = stats
     return assets
+
+
+# --------------------------------------------------------------------------
+# Evidence domains
+#
+# A finding from a repository and a finding from a live handshake are
+# different kinds of claim. The first says what code or configuration
+# *contains*; the second says what a running service *negotiated*. Every
+# finding is labelled with which one it is, so neither the console, the
+# report nor the CBOM can present one as the other.
+# --------------------------------------------------------------------------
+
+DOMAIN_REPOSITORY = "repository"
+DOMAIN_RUNTIME = "runtime"
+DOMAIN_IMAGE = "image"
+
+DOMAIN_MEANING = {
+    DOMAIN_REPOSITORY: ("static evidence read from files in the scanned tree: what "
+                        "the code, configuration and artefacts contain, not what "
+                        "any running system negotiates"),
+    DOMAIN_RUNTIME: ("network evidence from a live TLS handshake with an endpoint "
+                     "the operator named: what that endpoint negotiated with this "
+                     "probe, not what any repository contains"),
+    DOMAIN_IMAGE: "static evidence read from the layers of a container image archive",
+}
+
+
+def _tag_evidence_domain(assets: list[Finding]) -> None:
+    for f in assets:
+        if f.scanner == "network":
+            domain = DOMAIN_RUNTIME
+        elif f.scanner == "container":
+            domain = DOMAIN_IMAGE
+        else:
+            domain = DOMAIN_REPOSITORY
+        f.extra["evidence_domain"] = domain
+
+
+def _domain_counts(assets: list[Finding]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for f in assets:
+        d = (f.extra or {}).get("evidence_domain", DOMAIN_REPOSITORY)
+        out[d] = out.get(d, 0) + 1
+    return out
+
+
+def _association(endpoints: list[str], stats: dict[str, Any]) -> dict[str, Any]:
+    """Record that the operator put repository and endpoint evidence together.
+
+    The association is the operator's statement, not the tool's finding. It
+    links nothing: the only repository-to-endpoint links are the ones
+    correlation makes on an identical public key, counted here separately.
+    """
+    by_basis = (stats.get("correlation") or {}).get("by_basis") or {}
+    return {
+        "endpoints": list(endpoints),
+        "basis": "operator-asserted",
+        "verified_deployment": False,
+        "key_matches": int(by_basis.get("key", 0)),
+        "note": ("The operator associated these endpoints with this scan. The tool "
+                 "has not verified that the scanned code is what these endpoints "
+                 "run; repository and runtime findings are reported separately, "
+                 "and are linked only where an identical public key was found in "
+                 "both."),
+    }
 
 
 def scan_target(
@@ -208,8 +274,15 @@ def scan_target(
 
     if endpoints:
         report("Probing live TLS endpoints")
+
+        def net_progress(i: int, n: int, label_text: str) -> None:
+            if progress and n:
+                pct = 5 + int(70 * (done_weight + 12 * i / n) / max(total_weight, 1))
+                progress(min(pct, 75), "Probing live TLS endpoints",
+                         f"{i + 1} of {n} · {label_text}")
         try:
-            found, sstats = network.scan(endpoints, policy=net_policy)
+            found, sstats = network.scan(endpoints, policy=net_policy,
+                                         on_progress=net_progress)
             raw.extend(found)
             _merge_stats(stats, sstats)
             if sstats.get("endpoints_probed"):
@@ -232,8 +305,224 @@ def scan_target(
         "endpoints": list(endpoints or []), "profile": profile,
         "max_files": max_files or None, "time_budget_seconds": budget,
     }
+    result.stats["evidence_domains"] = _domain_counts(assets)
+    if endpoints:
+        result.stats["endpoint_association"] = _association(list(endpoints),
+                                                            result.stats)
     completeness.apply(result.stats, requested)
 
+    result.finished_at = time.time()
+    return result
+
+
+# --------------------------------------------------------------------------
+# Remote GitHub repositories
+#
+# Acquisition is app/remote.py's job; this only turns its snapshot into an
+# ordinary scan root and gives the result its real provenance. The scan
+# itself is scan_target, unchanged, so a remote repository travels the same
+# sensors, normalisation, correlation, scoring and export as a local one.
+# --------------------------------------------------------------------------
+
+def _scrub(obj: Any, prefixes: list[str], replacement: str) -> Any:
+    """Replace a temporary root in every string of a stats tree.
+
+    The snapshot directory is deleted when the scan ends, so a path into it
+    is both meaningless and a small information leak about the host.
+    """
+    if isinstance(obj, str):
+        for p in prefixes:
+            if p and p in obj:
+                obj = obj.replace(p, replacement)
+        return obj
+    if isinstance(obj, list):
+        return [_scrub(v, prefixes, replacement) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _scrub(v, prefixes, replacement) for k, v in obj.items()}
+    return obj
+
+
+def scan_github(
+    url: str,
+    ref: str = "",
+    label: str = "",
+    endpoints: Optional[list[str]] = None,
+    sensors: Optional[Iterable[str]] = None,
+    profile: str = recommend.PROFILE_GENERAL,
+    qday: Optional[risk.QDayModel] = None,
+    max_files: int = 0,
+    progress: Optional[Callable[[int, str], None]] = None,
+    time_budget: Optional[float] = None,
+    net_policy: Optional[NetPolicy] = None,
+    transport: Optional[remote.Transport] = None,
+    limits: Optional[remote.RemoteLimits] = None,
+) -> ScanResult:
+    """Scan one exact commit of a public GitHub repository.
+
+    Raises :class:`remote.RemoteError` when the repository cannot be
+    acquired; that is an operator-facing refusal, not an empty result.
+    """
+    repo_ref = remote.parse_repo_url(url, ref)
+    chosen = validate_sensors(sensors)
+    fetch_pct = {"Resolving repository revision": 3,
+                 "Downloading repository snapshot": 8,
+                 "Extracting snapshot": 15}
+
+    def fetch_progress(phase: str, detail: str = "") -> None:
+        if progress:
+            progress(fetch_pct.get(phase, 5), phase, detail)
+
+    def scan_progress(pct: int, phase: str, detail: str = "") -> None:
+        if progress:
+            progress(18 + int(pct * 0.8), phase, detail)
+
+    with remote.checkout(repo_ref, transport=transport, limits=limits,
+                         progress=fetch_progress) as snap:
+        result = scan_target(
+            snap.root, label=label or f"{snap.resolution.owner}/{snap.resolution.repo}",
+            endpoints=endpoints, sensors=chosen, profile=profile, qday=qday,
+            max_files=max_files, progress=scan_progress, time_budget=time_budget,
+            net_policy=net_policy)
+        temp_roots = sorted({str(snap.root), str(snap.root.resolve()),
+                             str(snap.root.parent), str(snap.root.parent.resolve())},
+                            key=len, reverse=True)
+        provenance = snap.provenance()
+        extraction = snap.extract
+
+    commit = provenance["commit"]
+    cite = f"{provenance['url']}@{commit}"
+    result.target = ScanTarget(kind="github", value=provenance["url"],
+                               label=result.target.label)
+    stats = _scrub(result.stats, temp_roots, cite)
+    stats["scan_root"] = cite
+    stats["target_kind"] = "github"
+    stats["repository"] = provenance
+
+    # The snapshot's own coverage: what the extraction policy excluded by
+    # design, and what it could not write. Read by completeness like any
+    # sensor's coverage record.
+    cov = stats.setdefault("coverage", {}).setdefault(
+        "repository", completeness.new_coverage())
+    for reason, n in extraction.excluded.items():
+        completeness.count(cov, "excluded", reason, n)
+    for reason, n in extraction.not_inspected.items():
+        completeness.count(cov, "not_inspected", reason, n)
+    if extraction.submodules_declared:
+        completeness.count(cov, "excluded", "git submodule, not followed by policy",
+                           extraction.submodules_declared)
+    if extraction.truncated:
+        stats["repository_incomplete"] = (
+            f"repository snapshot truncated: {extraction.truncated}")
+
+    req = stats.get("scan_request") or {}
+    req.update({"target_kind": "github", "repository_url": provenance["url"],
+                "requested_ref": repo_ref.ref or None, "resolved_commit": commit})
+    stats["scan_request"] = req
+    for f in result.findings:
+        f.extra["provenance"] = (
+            {"repository": provenance["url"], "commit": commit}
+            if f.extra.get("evidence_domain") == DOMAIN_REPOSITORY else
+            {"endpoint": f.primary_location})
+        for e in f.evidence:
+            e.location = _scrub(e.location, temp_roots, "")
+    result.stats = stats
+    completeness.apply(stats, (stats.get("completeness") or {}).get("requested")
+                       or list(chosen))
+    return result
+
+
+# --------------------------------------------------------------------------
+# Live endpoints as a target in their own right
+# --------------------------------------------------------------------------
+
+class EndpointTargetError(ValueError):
+    """The endpoint list cannot be scanned as given. Operator-facing."""
+
+
+def validate_endpoints(endpoints: Optional[Iterable[str]]) -> list[str]:
+    """Check the syntax of an endpoint list without resolving anything.
+
+    HTTPS URLs and ``host:port`` are accepted; a URL's path is ignored, since
+    the probe is a TLS handshake and never fetches a page or follows a link.
+    """
+    cleaned = [e.strip() for e in (endpoints or []) if e and e.strip()]
+    if not cleaned:
+        raise EndpointTargetError("Name at least one endpoint, as https://host or "
+                                  "host:port.")
+    for e in cleaned:
+        if "://" in e:
+            scheme = e.split("://", 1)[0].lower()
+            if scheme not in ("https", "tls"):
+                raise EndpointTargetError(
+                    f"{e}: only https:// URLs or host:port are accepted for a live "
+                    f"endpoint; {scheme}:// is not a TLS service this tool probes.")
+        try:
+            netpolicy.parse_destination(e)
+        except netpolicy.DestinationRefused as exc:
+            raise EndpointTargetError(f"{e}: {exc}")
+    return list(dict.fromkeys(cleaned))
+
+
+def scan_endpoints(
+    endpoints: list[str],
+    label: str = "",
+    profile: str = recommend.PROFILE_GENERAL,
+    qday: Optional[risk.QDayModel] = None,
+    progress: Optional[Callable[[int, str], None]] = None,
+    net_policy: Optional[NetPolicy] = None,
+) -> ScanResult:
+    """Inspect explicitly named TLS endpoints, with no directory involved.
+
+    Runs the network sensor alone under the same destination policy a
+    directory scan's endpoint probe uses, then the shared pipeline. Nothing
+    is crawled and no port other than the one named is touched.
+    """
+    cleaned = validate_endpoints(endpoints)
+    canonical = []
+    for e in cleaned:
+        host, port = netpolicy.parse_destination(e)
+        canonical.append(f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
+    canonical = sorted(dict.fromkeys(canonical))
+
+    target = ScanTarget(kind="endpoint", value=", ".join(canonical),
+                        label=label or (canonical[0] if len(canonical) == 1
+                                        else f"{len(canonical)} endpoints"))
+    result = ScanResult(target=target)
+    stats: dict[str, Any] = {
+        "sensors_run": [], "sensor_errors": {},
+        "scan_root": None, "target_kind": "endpoint",
+        "time_budget_seconds": None,
+    }
+
+    def net_progress(i: int, n: int, label_text: str) -> None:
+        if progress and n:
+            progress(5 + int(70 * i / n), "Probing live TLS endpoints",
+                     f"{i + 1} of {n} · {label_text}")
+
+    raw: list[Finding] = []
+    if progress:
+        progress(3, "Probing live TLS endpoints", "vetting destinations")
+    try:
+        found, sstats = network.scan(cleaned, policy=net_policy,
+                                     on_progress=net_progress)
+        raw.extend(found)
+        _merge_stats(stats, sstats)
+        if sstats.get("endpoints_probed"):
+            stats["sensors_run"].append("network")
+    except Exception as exc:
+        stats["sensor_errors"]["network"] = f"{type(exc).__name__}: {exc}"
+        log.exception("network sensor failed")
+
+    assets = _finish(raw, result, stats, profile, qday, progress)
+    for f in assets:
+        f.extra["provenance"] = {"endpoint": f.primary_location}
+    result.stats["raw_hits"] = len(raw)
+    result.stats["evidence_domains"] = _domain_counts(assets)
+    result.stats["scan_request"] = {
+        "target_kind": "endpoint", "sensors": ["network"],
+        "endpoints": cleaned, "profile": profile,
+    }
+    completeness.apply(result.stats, ["network"])
     result.finished_at = time.time()
     return result
 
@@ -329,6 +618,7 @@ def scan_image(
     result.stats["container_findings_historical"] = len(assets) - effective
 
     result.stats["raw_hits"] = len(raw)
+    result.stats["evidence_domains"] = _domain_counts(assets)
     result.stats["scan_request"] = {
         "target_kind": "image", "image": image, "profile": profile,
         "time_budget_seconds": budget,
