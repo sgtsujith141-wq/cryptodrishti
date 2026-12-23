@@ -40,16 +40,20 @@ if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)
 
     <!-- aim -->
     <div class="aim">
-      <p class="con-lede">Point it at a codebase, a tree of binaries, a certificate store or a
-        live endpoint, or a container image archive. Seven sensors read what is actually there
-        and return every cryptographic asset present — each one classified by what a
-        quantum computer does to it.</p>
+      <p class="con-lede">Point it at a codebase, a public GitHub repository, a tree of
+        binaries, a certificate store, a live endpoint, or a container image archive. Seven
+        sensors read what is actually there and return every cryptographic asset present —
+        each one classified by what a quantum computer does to it.</p>
       <label class="aim-l" for="scan-path">Target estate</label>
       <div class="aim-kind" role="radiogroup" aria-label="Kind of target">
         <label><input type="radio" name="target-kind" value="directory" checked>
-          Directory or repository</label>
+          Local Directory</label>
+        <label><input type="radio" name="target-kind" value="github">
+          GitHub Repository</label>
+        <label><input type="radio" name="target-kind" value="endpoint">
+          Live Website / Endpoint</label>
         <label><input type="radio" name="target-kind" value="image">
-          Container image archive</label>
+          Container Image</label>
       </div>
       <div class="aim-row">
         <input id="scan-path" type="text" spellcheck="false" autocomplete="off"
@@ -61,6 +65,9 @@ if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)
           <span class="fire-k">↵</span>
         </button>
       </div>
+      <!-- What the selected kind of target will and will not do. Empty for a
+           local directory, whose behaviour is unchanged. -->
+      <p class="image-note" id="kind-note" hidden></p>
 
       <div class="picker" id="picker" hidden role="dialog" aria-label="Choose a folder">
         <div class="pick-head">
@@ -92,8 +99,14 @@ if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)
           <span class="opt-l">Deployment profile</span>
           <select id="profile"></select>
         </label>
-        <label class="opt">
-          <span class="opt-l">Live endpoint <i>optional</i></span>
+        <label class="opt" id="opt-ref" hidden>
+          <span class="opt-l">Branch, tag or commit <i>optional</i></span>
+          <input id="repo-ref" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="default branch">
+        </label>
+        <label class="opt" id="opt-endpoints"
+               title="Probed alongside the scan and reported as runtime evidence. The tool does not assume the code is what this endpoint runs.">
+          <span class="opt-l">Associated live endpoint <i>optional</i></span>
           <input id="scan-endpoints" type="text" spellcheck="false" placeholder="host:443">
         </label>
         <div class="opt run-state">
@@ -151,6 +164,7 @@ if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)
 
         <div class="verdict-r">
           <p class="integrity" id="integrity" hidden role="status"></p>
+          <p class="provenance" id="provenance" hidden></p>
           <p class="head-s" id="v-line">Run a scan to assess an estate.</p>
           <dl class="figs" id="figs"></dl>
           <div class="comp-wrap">

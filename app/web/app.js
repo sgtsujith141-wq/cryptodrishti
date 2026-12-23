@@ -212,16 +212,11 @@ async function boot() {
   $("run-scan").addEventListener("click", startScan);
   $("scan-path").addEventListener("keydown", (e) => { if (e.key === "Enter") startScan(); });
   $("scan-path").addEventListener("change", inspectImage);
+  $("repo-ref").addEventListener("keydown", (e) => { if (e.key === "Enter") startScan(); });
   for (const radio of document.querySelectorAll('input[name="target-kind"]')) {
-    radio.addEventListener("change", () => {
-      const image = targetKind() === "image";
-      $("scan-path").placeholder = image
-        ? "/path/to/image.tar or an OCI layout directory"
-        : "/path/to/the/estate";
-      $("image-pick").hidden = !image;
-      if (image) inspectImage();
-    });
+    radio.addEventListener("change", () => applyKind(targetKind()));
   }
+  applyKind(targetKind(), true);
   let ft = null;
   $("filter-q").addEventListener("input", () => { clearTimeout(ft); ft = setTimeout(renderLedger, 90); });
   $("filter-class").addEventListener("change", () => {
@@ -260,7 +255,7 @@ async function boot() {
   renderMosca();
   if (pre?.scan) {
     applyScan(pre.scan.scan.id, pre.scan);
-    $("scan-path").value = pre.scan.scan.target_value || "";
+    syncTargetFromScan(pre.scan.scan);
     await reconcile();
   } else { await loadLatest(); }
 }
@@ -372,6 +367,78 @@ const stopClock = () => clearInterval(state.clockTimer);
 const targetKind = () =>
   (document.querySelector('input[name="target-kind"]:checked') || {}).value || "directory";
 
+/* What each kind of target shows. One input carries the primary value for
+   every kind — a path, a repository URL or an endpoint list — so the panel's
+   layout is the same whichever is chosen; only the relevant extras appear. */
+const KIND_UI = {
+  directory: {
+    placeholder: "/path/to/the/estate", browse: true, presets: true,
+    ref: false, endpoints: true, note: "",
+  },
+  github: {
+    placeholder: "https://github.com/owner/repository", browse: false, presets: false,
+    ref: true, endpoints: true,
+    note: "Public github.com repositories over HTTPS only. The revision is resolved "
+      + "to an exact commit, downloaded as data from GitHub, scanned with every "
+      + "sensor, and deleted afterwards. Nothing in it is executed, installed or "
+      + "built, and submodules are not followed. No GitHub credentials are used.",
+  },
+  endpoint: {
+    placeholder: "https://example.com, mail.example.com:993", browse: false,
+    presets: false, ref: false, endpoints: false,
+    note: "TLS handshakes only, to the hosts and ports named, under the destination "
+      + "policy — internal addresses and unlisted ports are refused. Nothing is "
+      + "crawled and no page is fetched. Probe only endpoints you are authorized to test.",
+  },
+  image: {
+    placeholder: "/path/to/image.tar or an OCI layout directory", browse: true,
+    presets: true, ref: false, endpoints: false, note: "",
+  },
+};
+
+/* Each kind keeps its own value, so switching from a path to a repository
+   and back does not leave a URL where a path belongs. */
+const _kindValues = {};
+let _shownKind = null;
+
+function applyKind(kind, initial) {
+  const ui = KIND_UI[kind] || KIND_UI.directory;
+  if (_shownKind && _shownKind !== kind && !initial) {
+    _kindValues[_shownKind] = $("scan-path").value;
+    $("scan-path").value = _kindValues[kind] || "";
+  }
+  _shownKind = kind;
+  $("scan-path").placeholder = ui.placeholder;
+  $("browse").hidden = !ui.browse;
+  if (!ui.browse) { $("picker").hidden = true; $("browse").setAttribute("aria-expanded", "false"); }
+  $("presets").hidden = !ui.presets;
+  $("opt-ref").hidden = !ui.ref;
+  $("opt-endpoints").hidden = !ui.endpoints;
+  const note = $("kind-note");
+  note.textContent = ui.note;
+  note.hidden = !ui.note;
+  $("image-pick").hidden = kind !== "image";
+  if (kind === "image") inspectImage();
+}
+
+/* Point the panel back at whatever a stored scan described. */
+const KIND_OF_TARGET = { repository: "directory", directory: "directory",
+                         github: "github", endpoint: "endpoint", image: "image" };
+function syncTargetFromScan(scan) {
+  if (!scan) return;
+  const kind = KIND_OF_TARGET[scan.target_kind] || "directory";
+  const radio = document.querySelector(`input[name="target-kind"][value="${kind}"]`);
+  if (radio) radio.checked = true;
+  applyKind(kind, true);
+  _shownKind = kind;
+  $("scan-path").value = scan.target_value || "";
+  const repo = scan.stats?.repository;
+  $("repo-ref").value = repo && repo.ref_type !== "default branch"
+    ? (repo.requested_ref || "") : "";
+}
+
+const splitList = (text) => (text || "").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+
 /* Describe the archive without scanning it, so a multi-image archive offers a
    choice instead of the tool picking one, and an unsupported file says so
    here rather than halfway through a scan. */
@@ -408,20 +475,28 @@ async function inspectImage() {
 }
 
 async function startScan() {
-  const path = $("scan-path").value.trim();
-  if (!path) { $("scan-path").focus(); return; }
+  const value = $("scan-path").value.trim();
+  if (!value) { $("scan-path").focus(); return; }
   const kind = targetKind();
   $("run-scan").disabled = true;
   armArray(); startClock();
   try {
-    const body = {
-      path, label: "",
-      profile: $("profile").value,
-      target_kind: kind,
-      endpoints: kind === "image" ? []
-        : $("scan-endpoints").value.split(",").map((s) => s.trim()).filter(Boolean),
-    };
-    if (kind === "image") body.image = $("image-select").value || "";
+    const associated = splitList($("scan-endpoints").value);
+    const body = { label: "", profile: $("profile").value, target_kind: kind };
+    if (kind === "github") {
+      body.repo_url = value;
+      body.repo_ref = $("repo-ref").value.trim();
+      body.endpoints = associated;
+    } else if (kind === "endpoint") {
+      body.endpoints = splitList(value);
+    } else if (kind === "image") {
+      body.path = value;
+      body.endpoints = [];
+      body.image = $("image-select").value || "";
+    } else {
+      body.path = value;
+      body.endpoints = associated;
+    }
 
     const { scan_id } = await api("/api/scan", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -631,7 +706,7 @@ function toggleExplain() {
 async function loadLatest() {
   try {
     const { scans } = await api("/api/scans");
-    if (scans.length) { $("scan-path").value = scans[0].target_value; await loadScan(scans[0].id); }
+    if (scans.length) { syncTargetFromScan(scans[0]); await loadScan(scans[0].id); }
   } catch (e) { console.error(e); }
 }
 
@@ -645,6 +720,7 @@ function applyScan(id, data) {
   $("filter-class").value = "";
   $("validate-result").hidden = true;
   renderIntegrity(data);
+  renderProvenance(data);
   renderAll();
 }
 
@@ -1406,6 +1482,10 @@ async function loadHistory() {
   }
 }
 
+const HIST_KIND = { repository: "local directory", directory: "local directory",
+                    github: "GitHub repository", endpoint: "live endpoint",
+                    image: "container image" };
+
 function historyRow(scan) {
   const stats = scan.stats || {};
   const summary = scan.summary || {};
@@ -1428,14 +1508,17 @@ function historyRow(scan) {
   head.appendChild(badge);
   li.appendChild(head);
 
+  const repo = stats.repository;
   li.appendChild(el("div", "hist-m",
-    `${when} · ${scan.target_kind || "repository"} · `
+    `${when} · ${HIST_KIND[scan.target_kind] || scan.target_kind || "local directory"} · `
+    + (repo?.commit ? `commit ${repo.commit.slice(0, 12)} · ` : "")
     + `${scan.finding_count ?? summary.total ?? 0} asset(s)`
     + (summary.quantum_vulnerable !== undefined
         ? ` · ${summary.quantum_vulnerable} quantum-vulnerable` : "")));
 
-  const path = el("div", "hist-p mono", scan.target_value || "");
-  path.title = scan.target_value || "";
+  const where = repo?.commit ? `${scan.target_value}@${repo.commit}` : (scan.target_value || "");
+  const path = el("div", "hist-p mono", where);
+  path.title = where;
   li.appendChild(path);
 
   if (!complete && (stats.incomplete_reasons || []).length) {
@@ -1467,6 +1550,7 @@ async function reopenScan(id) {
   try {
     const payload = await api(`/api/scan/${id}`);
     adoptScan(id, payload);
+    syncTargetFromScan(payload.scan);
     state_el.hidden = true;
     loadHistory();
     document.getElementById("s-verdict").scrollIntoView({ behavior: "smooth" });
@@ -1501,6 +1585,57 @@ function renderIntegrity(payload) {
       + "is not evidence of absence."));
   }
 }
+
+/* Where the evidence on screen came from. Silent for a plain local scan,
+   which has only ever had one kind of evidence; stated whenever a repository
+   commit, a live endpoint or both are involved, so repository and runtime
+   findings are never read as one kind of claim. */
+function renderProvenance(payload) {
+  const box = $("provenance");
+  if (!box) return;
+  const p = payload.provenance || {};
+  const repo = p.repository, eps = p.endpoints, assoc = p.association;
+  box.textContent = "";
+  if (!repo && !eps && !assoc) { box.hidden = true; return; }
+  box.hidden = false;
+  const line = (...parts) => {
+    const s = el("span", null);
+    for (const part of parts) s.append(part);
+    box.appendChild(s);
+  };
+  if (repo) {
+    line(el("b", null, "Repository evidence"), " from ",
+         el("span", "mono", `${repo.url.replace("https://", "")} @ ${repo.commit}`),
+         ` — requested ${repo.requested_ref || "default branch"} (${repo.ref_type}). `
+         + "Static: what the files at this commit contain. Downloaded as data, never "
+         + "executed; locations are relative to the repository root.");
+  }
+  if (eps) {
+    const names = eps.map((e) => e.endpoint).join(", ") || "none probed";
+    line(el("b", null, "Runtime evidence"), " from live TLS handshakes with ",
+         el("span", "mono", names),
+         ". What each endpoint negotiated with this probe; every fact is marked "
+         + "observed, inferred or not determined in the asset detail.");
+  }
+  if (assoc) {
+    line(el("b", null, "Association"), " — " + assoc.note
+         + ` Identical public keys found in both: ${assoc.key_matches}.`);
+  }
+  const d = p.evidence_domains || {};
+  const counts = Object.entries(d).map(([k, v]) => `${v} ${k}`).join(" · ");
+  if (counts) line(el("b", null, "Assets by evidence"), " — " + counts);
+}
+
+const DOMAIN_LABEL = {
+  repository: "Repository — static, what the files contain",
+  runtime: "Runtime — live TLS, what the endpoint negotiated",
+  image: "Container image — static, what the layers contain",
+};
+const BASIS_LABEL = {
+  observed: "Observed on the wire or in the served certificate",
+  inferred: "Inferred from what was observed — not itself observed",
+  undetermined: "Not determined — the probe could not establish it",
+};
 
 function sec(t) { const s = el("div", "d-sec"); s.appendChild(el("h3", null, t)); return s; }
 function kv(pairs) {
@@ -1553,6 +1688,21 @@ function openDrawer(f, isRefresh) {
     if (parts.length > 1) {
       s.appendChild(el("p", "said", "Evidence mix: " + parts.join(", ") + "."));
     }
+    d.appendChild(s);
+  }
+
+  /* Which kind of claim this is: repository evidence and runtime evidence
+     answer different questions and must never be read as each other. */
+  if (f.extra?.evidence_domain) {
+    const pv = f.extra.provenance || {};
+    const s = sec("Evidence source");
+    s.appendChild(kv([
+      ["Domain", DOMAIN_LABEL[f.extra.evidence_domain] || f.extra.evidence_domain],
+      ["Basis", BASIS_LABEL[f.extra.observation] || ""],
+      ["Repository", pv.repository || ""],
+      ["Commit", pv.commit || ""],
+      ["Endpoint", pv.endpoint || ""],
+    ]));
     d.appendChild(s);
   }
 
