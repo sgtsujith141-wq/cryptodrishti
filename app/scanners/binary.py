@@ -20,7 +20,6 @@ Pure Python, no external tooling, so it runs anywhere the console runs.
 
 from __future__ import annotations
 
-import os
 import re
 import struct
 from pathlib import Path
@@ -75,7 +74,7 @@ def iter_binaries(root: Path, max_files: int = 4000,
                   coverage: Optional[dict] = None,
                   state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in fspolicy.walk(root, policy):
         if policy and policy.exhausted():
             return
         # Deliberately *not* config.SKIP_DIRS: shipped binaries live inside

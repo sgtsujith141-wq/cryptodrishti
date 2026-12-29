@@ -14,7 +14,6 @@ into "we use BouncyCastle 1.68, which predates ML-KEM; the upgrade path is
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Iterator, Optional
@@ -86,7 +85,7 @@ def iter_manifests(root: Path, max_files: int = 500,
                    policy: Optional[FsPolicy] = None,
                    state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in fspolicy.walk(root, policy):
         if policy and policy.exhausted():
             return
         fspolicy.filter_dirnames(dirpath, dirnames, config.SKIP_DIRS, root, policy)

@@ -87,6 +87,10 @@ _MATERIAL_KIND = {
     "any.hardcoded.secret": KIND_SECRET,
 }
 
+# Identities that are a digest of the thing itself, and so do not depend on
+# which file it was found in.
+CONTENT_IDENTITY = ("cert-sha256:", "key-sha256:")
+
 _ASSIGNED_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*[:=]")
 
 

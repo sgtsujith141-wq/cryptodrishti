@@ -112,6 +112,10 @@ def _finish(raw: list[Finding], result: ScanResult, stats: dict[str, Any],
         progress(90, "Scoring quantum risk and selecting migration targets", "")
     stats["overrides_applied"] = A.rescore(
         assets, qday or risk.QDayModel(), overrides, profile=profile)
+    unresolved = A.unresolved_overrides(assets, overrides)
+    if unresolved:
+        stats["overrides_unresolved"] = unresolved
+    stats["asset_key_version"] = A.ASSET_KEY_VERSION
     stats["profile"] = profile
 
     _tag_evidence_domain(assets)
@@ -207,11 +211,12 @@ def scan_target(
     dangerous.
     """
     root = fspolicy.resolve_root(path)
+    base, only = fspolicy.scan_base(root)
     chosen = validate_sensors(sensors)
 
     budget = time_budget if time_budget is not None else config.SCAN_TIME_BUDGET
     fs = FsPolicy(
-        root=root,
+        root=base, only=only,
         deadline=(time.monotonic() + budget) if budget else None,
         max_entries=config.MAX_ENTRIES,
     )
@@ -225,6 +230,8 @@ def scan_target(
         "scan_root": str(root),
         "time_budget_seconds": budget,
     }
+    if only:
+        stats["single_file"] = only
 
     total_weight = sum(SENSORS[s][1] for s in chosen) + (12 if endpoints else 0)
     done_weight = 0
@@ -259,7 +266,7 @@ def scan_target(
                 kwargs["max_files"] = max_files
             if name in _SUB_PROGRESS:
                 kwargs["on_progress"] = sub_reporter(phase, weight)
-            found, sstats = fn(root, **kwargs)
+            found, sstats = fn(base, **kwargs)
             raw.extend(found)
             _merge_stats(stats, sstats)
             if name not in (stats.get("sensors_unavailable") or {}):
@@ -292,7 +299,7 @@ def scan_target(
             log.exception("network sensor failed")
         done_weight += 12
 
-    certs.identify_inline(raw, root)
+    certs.identify_inline(raw, base)
     assets = _finish(raw, result, stats, profile, qday, progress)
     result.stats["raw_hits"] = len(raw)
     result.stats["filesystem_policy"] = fs.report()

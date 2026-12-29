@@ -6,7 +6,8 @@ algorithm that signed it -- plus an explicit expiry date. A certificate signed
 with RSA-2048 and valid until 2039 is not an abstract risk; it is a dated one,
 and the date is written on the artefact.
 
-Handles PEM and DER encoded X.509, PKCS#12 bundles, and bare private keys.
+Handles PEM and DER encoded X.509 and PEM private keys. Key stores and other
+containers it cannot open are counted and named, never passed over in silence.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import base64
 import binascii
 import datetime as dt
 import hashlib
-import os
 import re
 import warnings
 from pathlib import Path
@@ -32,9 +32,39 @@ from ..models import (
 
 SCANNER = "certificate"
 
-CERT_EXTS = {".pem", ".crt", ".cer", ".der", ".p12", ".pfx", ".p7b", ".cert"}
-KEY_EXTS = {".key", ".pk8"}
+CERT_EXTS = {".pem", ".crt", ".cer", ".der", ".cert"}
+KEY_EXTS = {".key", ".pk8", ".p8"}
 KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "server.key", "privkey.pem"}
+
+# Cryptographic containers no sensor can read, by what they are. They are
+# evidence that keys or certificates exist which the inventory does not list.
+_UNREAD_FORMATS = {
+    "PKCS#12 key store": (".p12", ".pfx", ".pkcs12"),
+    "Java key store": (".jks", ".jceks", ".keystore", ".truststore", ".bks",
+                       ".bcfks", ".uber", ".ubr"),
+    "PKCS#7 certificate bundle": (".p7b", ".p7c", ".spc"),
+    "OpenPGP key ring or encrypted file": (".gpg", ".kbx"),
+    "PuTTY private key": (".ppk",),
+    "IBM key database": (".kdb",),
+    "Microsoft private key": (".pvk",),
+    "certificate signing request": (".csr",),
+}
+_UNREAD_BY_SUFFIX = {ext: label for label, exts in _UNREAD_FORMATS.items()
+                     for ext in exts}
+_UNREAD_NAMES = {"cacerts": "Java key store"}
+# Extensions shared with ordinary text: only the content says which it is.
+_SNIFFED = {
+    ".asc": (re.compile(rb"-----BEGIN PGP (?:PUBLIC|PRIVATE) KEY BLOCK-----"),
+             "OpenPGP key ring or encrypted file"),
+    ".pgp": (re.compile(rb"-----BEGIN PGP (?:PUBLIC|PRIVATE) KEY BLOCK-----"),
+             "OpenPGP key ring or encrypted file"),
+    ".pub": (re.compile(rb"\A(?:ssh-|ecdsa-|sk-)"), "SSH public key"),
+}
+
+_PEM_ANY = re.compile(rb"-----BEGIN ([A-Z0-9][A-Z0-9 #]*)-----")
+# EC PARAMETERS precedes an EC key in the same file and repeats its curve.
+_PEM_READ = re.compile(
+    r"CERTIFICATE|(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|EC PARAMETERS")
 
 _PEM_CERT = re.compile(
     rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL)
@@ -73,12 +103,40 @@ def _import_x509():
         return None
 
 
+def unread_format(path: Path, root: Path) -> str:
+    """What kind of unreadable cryptographic container this is, or "".
+
+    Decided by name. Only the extensions that ordinary text files share are
+    opened, and only for their first bytes.
+    """
+    low = path.name.lower()
+    suffix = Path(low).suffix
+    if low in _UNREAD_NAMES:
+        return _UNREAD_NAMES[low]
+    if suffix in _UNREAD_BY_SUFFIX:
+        return _UNREAD_BY_SUFFIX[suffix]
+    if suffix in _SNIFFED:
+        marker, label = _SNIFFED[suffix]
+        try:
+            if marker.search(fspolicy.open_checked(path, root, 4096)):
+                return label
+        except (OSError, fspolicy.PathRefused):
+            pass
+    return ""
+
+
+def _maybe_unread(name: str) -> bool:
+    low = name.lower()
+    suffix = Path(low).suffix
+    return low in _UNREAD_NAMES or suffix in _UNREAD_BY_SUFFIX or suffix in _SNIFFED
+
+
 def iter_cert_files(root: Path, max_files: int = 4000,
                     policy: Optional[FsPolicy] = None,
                     coverage: Optional[dict] = None,
                     state: Optional[dict] = None) -> Iterator[Path]:
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in fspolicy.walk(root, policy):
         if policy and policy.exhausted():
             return
         # Certificate directories are worth descending into even when the
@@ -91,6 +149,16 @@ def iter_cert_files(root: Path, max_files: int = 4000,
                 return
             low = name.lower()
             p = Path(dirpath) / name
+            if _maybe_unread(name):
+                # The policy decides first: a credential store is excluded, not
+                # reported as something this sensor failed to open.
+                if policy and not fspolicy.readable(p, root, policy):
+                    continue
+                label = unread_format(p, root)
+                if label:
+                    C.count(coverage, "not_inspected", f"{label}, a format not read",
+                            example=str(p.relative_to(root)))
+                continue
             if (Path(low).suffix in CERT_EXTS or Path(low).suffix in KEY_EXTS
                     or low in KEY_NAMES):
                 if policy and not fspolicy.readable(p, root, policy):
@@ -518,6 +586,24 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods,
     return out
 
 
+def _scan_der(data: bytes, path: Path, rel: str, mods, findings: list[Finding],
+              coverage: Optional[dict]) -> None:
+    """A certificate or key file with no PEM block in it."""
+    if data[:1] != b"\x30":
+        # Not a DER structure either: a keyboard map called us.key, a template,
+        # an empty placeholder. Nothing cryptographic was missed.
+        C.count(coverage, "excluded",
+                "named like a key or certificate but holds neither")
+        return
+    if path.suffix.lower() in CERT_EXTS:
+        parsed = _parse_certificate(data, rel, mods)
+        if parsed:
+            findings.extend(parsed)
+            return
+    C.count(coverage, "not_inspected",
+            "DER file that is not a readable certificate", example=rel)
+
+
 def scan_file(path: Path, root: Path, mods,
               coverage: Optional[dict] = None) -> list[Finding]:
     try:
@@ -545,11 +631,14 @@ def scan_file(path: Path, root: Path, mods,
             C.count(coverage, "not_inspected", "certificate could not be parsed")
         findings.extend(parsed)
 
-    if not findings and not pem_blocks and path.suffix.lower() in {".der", ".cer", ".crt"}:
-        parsed = _parse_certificate(data, rel, mods)
-        if not parsed:
-            C.count(coverage, "not_inspected", "certificate could not be parsed")
-        findings.extend(parsed)
+    labels = sorted({m.decode("ascii") for m in _PEM_ANY.findall(data)})
+    unread = [x for x in labels if not _PEM_READ.fullmatch(x)]
+    if unread:
+        C.count(coverage, "not_inspected",
+                "PEM block of a type this tool does not read",
+                example=f"{rel}: {', '.join(unread)}")
+    elif not labels:
+        _scan_der(data, path, rel, mods, findings, coverage)
 
     for m in _PEM_KEY.finditer(data):
         label = m.group(1).decode("ascii", "ignore")

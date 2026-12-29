@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS asset_overrides (
 # once the v1 tables are confirmed present.
 # --------------------------------------------------------------------------
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -90,7 +90,19 @@ def _migrate_to_2(conn: sqlite3.Connection) -> None:
                      "ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1")
 
 
-_MIGRATIONS = {2: _migrate_to_2}
+def _migrate_to_3(conn: sqlite3.Connection) -> None:
+    """Remember which older key an asset's override was found under.
+
+    The console names an asset by its current key. An override saved under an
+    earlier identity still applies, but "reset this asset" would then delete a
+    key that has no row and leave the old one in force.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS override_aliases ("
+                 "asset_key TEXT NOT NULL, legacy_key TEXT NOT NULL, "
+                 "PRIMARY KEY (asset_key, legacy_key))")
+
+
+_MIGRATIONS = {2: _migrate_to_2, 3: _migrate_to_3}
 
 
 def _open() -> sqlite3.Connection:
@@ -172,6 +184,11 @@ def save_scan(result: ScanResult, summary: Optional[dict[str, Any]] = None) -> s
         conn.executemany(
             "INSERT INTO findings (id, scan_id, payload, risk_score) VALUES (?,?,?,?)",
             [(f.id, result.id, _finding_to_row(f), f.risk_score) for f in result.findings],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO override_aliases (asset_key, legacy_key) VALUES (?,?)",
+            [(f.extra["asset_key"], f.extra["override_key"]) for f in result.findings
+             if f.extra.get("override_key") not in (None, f.extra.get("asset_key"))],
         )
     return result.id
 
@@ -301,9 +318,16 @@ def save_override(override: AssetOverride) -> AssetOverride:
 
 
 def delete_override(asset_key: str) -> None:
-    """Reset one asset to derived and default inputs."""
+    """Reset one asset to derived and default inputs.
+
+    Includes an override it inherited from an older identity.
+    """
     with connect() as conn:
-        conn.execute("DELETE FROM asset_overrides WHERE asset_key = ?", (asset_key,))
+        conn.execute(
+            "DELETE FROM asset_overrides WHERE asset_key = ? OR asset_key IN "
+            "(SELECT legacy_key FROM override_aliases WHERE asset_key = ?)",
+            (asset_key, asset_key))
+        conn.execute("DELETE FROM override_aliases WHERE asset_key = ?", (asset_key,))
 
 
 def get_override(asset_key: str) -> Optional[AssetOverride]:
