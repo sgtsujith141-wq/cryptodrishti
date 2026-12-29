@@ -1,0 +1,22 @@
+{"schema": 1, "project": "ts-jose", "commit": "58bb92ae61193d83eb6cb7dc4a538b435d9eb822", "findings": [
+  {"file": "src/key/import.ts", "line": 230, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "ba3a179bc1c546317a535dbca757c33ad360103886b0c089840a897e031f5ec9"},
+  {"file": "src/key/import.ts", "line": 265, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "8cdf1764c89adcd80b31a30038ccb1797e428317f602401497bdddb814506194"},
+  {"file": "tap/fixtures.ts", "line": 10, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 18, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "8c52b488c97c312263cbacaf8898a074ad8e42e295584af6e731acda5cfc9ba0"},
+  {"file": "tap/fixtures.ts", "line": 39, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 50, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "8c52b488c97c312263cbacaf8898a074ad8e42e295584af6e731acda5cfc9ba0"},
+  {"file": "tap/fixtures.ts", "line": 68, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 81, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "8c52b488c97c312263cbacaf8898a074ad8e42e295584af6e731acda5cfc9ba0"},
+  {"file": "tap/fixtures.ts", "line": 100, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 116, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "8c52b488c97c312263cbacaf8898a074ad8e42e295584af6e731acda5cfc9ba0"},
+  {"file": "tap/fixtures.ts", "line": 141, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 180, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "8c52b488c97c312263cbacaf8898a074ad8e42e295584af6e731acda5cfc9ba0"},
+  {"file": "tap/fixtures.ts", "line": 205, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "ca1a911fa0c95648e9360ad2a309b76ff9f4929049062dabadcf26d8253b409d"},
+  {"file": "tap/fixtures.ts", "line": 221, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "39034c680c418fbe504bf92559c6695e1407f84353613b6c932f43d2fac0cef1"},
+  {"file": "tap/fixtures.ts", "line": 264, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "39034c680c418fbe504bf92559c6695e1407f84353613b6c932f43d2fac0cef1"},
+  {"file": "tap/fixtures.ts", "line": 321, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "39034c680c418fbe504bf92559c6695e1407f84353613b6c932f43d2fac0cef1"},
+  {"file": "tap/pem.ts", "line": 91, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "12cf61c9b8f6ca22ef57aa5b933820899ebf5d99b937f3e859661c0ccee64f0d"},
+  {"file": "tap/pem.ts", "line": 112, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "46d3730a4341cf81b32e12fa12f0aafc969428002e04d0f3b6dcf4ee0a157169"},
+  {"file": "tap/pem.ts", "line": 122, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "ea43854a9256e071b41c25d02575ffb32678376c0eb6909ca542bc0e8cf648fa"},
+  {"file": "tap/pem.ts", "line": 139, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "3d45addd9b59ee9ca6e0b6905e7397b0e6c91b0e09646dfceecd53680b2d5fac"}
+]}

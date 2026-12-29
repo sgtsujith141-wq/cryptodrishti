@@ -1,0 +1,14 @@
+{"schema": 1, "project": "py-paramiko", "commit": "e93073265bd7d3347ccf9f04fc1d37708edf5ea2", "findings": [
+  {"file": "paramiko/pkey.py", "line": 132, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/pkey.py", "line": 138, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/pkey.py", "line": 144, "algorithm": "aes", "purpose": "encryption", "verdict": "false", "why": "wrong-algorithm", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/pkey.py", "line": 716, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "b28cf13eca66fc745bb9b7d2f5752cf4f7f29b1a897801b28e05727ded4ab066"},
+  {"file": "paramiko/pkey.py", "line": 718, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "c2e4405041b77702723fef1bbeb580b9c91b613d5684b66fbaff9e8d13a178a0"},
+  {"file": "paramiko/transport.py", "line": 232, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "17185aabc86e305653c9d59531872ee1b2973e15fbe89e46144f451905c00de4"},
+  {"file": "paramiko/transport.py", "line": 238, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "17185aabc86e305653c9d59531872ee1b2973e15fbe89e46144f451905c00de4"},
+  {"file": "paramiko/transport.py", "line": 244, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "17185aabc86e305653c9d59531872ee1b2973e15fbe89e46144f451905c00de4"},
+  {"file": "paramiko/transport.py", "line": 250, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/transport.py", "line": 256, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/transport.py", "line": 262, "algorithm": "aes", "purpose": "encryption", "verdict": "true", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"},
+  {"file": "paramiko/transport.py", "line": 268, "algorithm": "aes", "purpose": "encryption", "verdict": "false", "why": "wrong-algorithm", "line_sha256": "f09e88faaf8eb01591e3583acbf1ab75889ffc167138f41d0ff2ce687681d471"}
+]}

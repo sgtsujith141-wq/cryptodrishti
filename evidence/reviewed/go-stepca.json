@@ -1,0 +1,10 @@
+{"schema": 1, "project": "go-stepca", "commit": "e28eba40c0d70b29d0cb4b2dd9b57e90d42bdaee", "findings": [
+  {"file": "acme/challenge.go", "line": 1350, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "line_sha256": "9a9f9a21dbfa017933590114743f85226f534511183ded4fe4abfbdea628e414"},
+  {"file": "acme/challenge.go", "line": 1456, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "line_sha256": "ecd0ddcfaf776968a0b4bb7d693e424f41df93441a778e1f6601cc37f36fd322"},
+  {"file": "acme/challenge.go", "line": 1488, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "line_sha256": "4a5e03a1563dc9342e380b0c1ef13ce3f9f70b2a7f137206248c45a46ec40f33"},
+  {"file": "acme/challenge.go", "line": 1696, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "line_sha256": "efc176bbc7a47e9048bef069fbcc833411d7e755b4c96634c2665348b80a995e"},
+  {"file": "acme/challenge.go", "line": 1718, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "line_sha256": "0c26639d9d6ae4d0b2dfb6dfdd1e377361eeb88d8bf57339b40f224f22969bf0"},
+  {"file": "authority/provisioner/collection.go", "line": 4, "algorithm": "sha1", "purpose": "hashing", "verdict": "true", "why": "import-line", "line_sha256": "813fbb492a3d5950bd3a2fca6f8f56c47afe0098d20eecbac6fd696d49dd5bed"},
+  {"file": "authority/provisioner/keystore.go", "line": 5, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "6015cc9b848e6a737918edc34a2eefe23e66c4f9d4fa81a08bd0f25fe7529158"},
+  {"file": "ca/renew.go", "line": 6, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "6015cc9b848e6a737918edc34a2eefe23e66c4f9d4fa81a08bd0f25fe7529158"}
+]}

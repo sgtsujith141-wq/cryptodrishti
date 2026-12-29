@@ -1,0 +1,5 @@
+{"schema": 1, "project": "c-curl", "commit": "67a14cc752bf6084a694d5a006bf851b34eb8196", "findings": [
+  {"file": "lib/curl_ed25519.c", "line": 70, "algorithm": "rsa", "purpose": "signature", "verdict": "false", "why": "wrong-algorithm", "line_sha256": "8bd501a0f73e19ac5ecfdcf555f48b64f1acfddcb73bab92b44897d98e7b118a"},
+  {"file": "lib/curl_ed25519.c", "line": 78, "algorithm": "rsa", "purpose": "signature", "verdict": "false", "why": "wrong-algorithm", "line_sha256": "1ea26aa84e8d020c459a019959cc485283f4e3bc0da37108b2d5e85a173867a5"},
+  {"file": "lib/vtls/x509asn1.c", "line": 1254, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "a9c6a914cd3458a1143d991769159d95b8dc3c901281ddb0e63aff7e0127bbb2"}
+]}

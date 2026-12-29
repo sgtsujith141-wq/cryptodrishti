@@ -1,0 +1,219 @@
+{
+ "from_tool": {"commit": "a5943623870a534359b17c0bd5d0e3c7f9a27731", "tree": "19f5f9706ad1d9623b0d785ba8730ba3d7963644", "app_tree": "8ae11a5573eab4d140cd593850e3822f5d59b653", "state": "clean", "modified_files": []},
+ "controls": {
+  "reads the labels": {
+   "recall": {
+    "labels": 882,
+    "found": 882,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 0,
+    "missed": 0,
+    "purpose": {"correct": 882, "unknown": 0, "wrong": 0},
+    "name": {"exact": 882, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 71, "missing": 0, "wrong": 0},
+    "found_share": 1.0,
+    "fully_correct_share": 1.0
+   },
+   "precision": {"findings": 882, "true": 871, "false": 0, "unresolved": 11, "unjudged": 0, "reasons": {}, "precision_low": 0.9875, "precision_high": 0.9875}
+  },
+  "reports nothing": {
+   "recall": {
+    "labels": 882,
+    "found": 0,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 0,
+    "missed": 882,
+    "purpose": {"correct": 0, "unknown": 0, "wrong": 0},
+    "name": {"exact": 0, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 0, "wrong": 0},
+    "found_share": 0.0,
+    "fully_correct_share": 0.0
+   },
+   "precision": {"findings": 0, "true": 0, "false": 0, "unresolved": 0, "unjudged": 0, "reasons": {}, "precision_low": null, "precision_high": null}
+  },
+  "RSA on every line": {
+   "recall": {
+    "labels": 882,
+    "found": 93,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 787,
+    "missed": 2,
+    "purpose": {"correct": 61, "unknown": 0, "wrong": 32},
+    "name": {"exact": 91, "less-specific": 2, "more-specific": 0},
+    "mode": {"right": 0, "missing": 0, "wrong": 0},
+    "found_share": 0.1054,
+    "fully_correct_share": 0.0692
+   },
+   "precision": {
+    "findings": 192691,
+    "true": 75,
+    "false": 821,
+    "unresolved": 0,
+    "unjudged": 191795,
+    "reasons": {"wrong-algorithm": 789, "wrong-purpose": 32},
+    "precision_low": 0.0004,
+    "precision_high": 0.9957
+   }
+  },
+  "unknown on every line": {
+   "recall": {
+    "labels": 882,
+    "found": 11,
+    "nearby": 0,
+    "unresolved": 871,
+    "wrong-algorithm": 0,
+    "missed": 0,
+    "purpose": {"correct": 0, "unknown": 11, "wrong": 0},
+    "name": {"exact": 11, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 3, "wrong": 0},
+    "found_share": 0.0125,
+    "fully_correct_share": 0.0
+   },
+   "precision": {
+    "findings": 192691,
+    "true": 0,
+    "false": 9,
+    "unresolved": 55,
+    "unjudged": 192627,
+    "reasons": {"import-line": 29, "not-a-use": 9, "test-code": 8},
+    "precision_low": 0.0,
+    "precision_high": 0.9997
+   }
+  },
+  "every algorithm": {
+   "recall": {
+    "labels": 882,
+    "found": 882,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 0,
+    "missed": 0,
+    "purpose": {"correct": 16, "unknown": 866, "wrong": 0},
+    "name": {"exact": 882, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 71, "wrong": 0},
+    "found_share": 1.0,
+    "fully_correct_share": 0.0181
+   },
+   "precision": {"findings": 58893, "true": 875, "false": 0, "unresolved": 8, "unjudged": 58010, "reasons": {}, "precision_low": 0.0149, "precision_high": 0.9999}
+  },
+  "every purpose": {
+   "recall": {
+    "labels": 882,
+    "found": 882,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 0,
+    "missed": 0,
+    "purpose": {"correct": 0, "unknown": 0, "wrong": 882},
+    "name": {"exact": 882, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 71, "wrong": 0},
+    "found_share": 1.0,
+    "fully_correct_share": 0.0
+   },
+   "precision": {
+    "findings": 3528,
+    "true": 679,
+    "false": 192,
+    "unresolved": 11,
+    "unjudged": 2646,
+    "reasons": {"wrong-purpose": 192},
+    "precision_low": 0.1925,
+    "precision_high": 0.9425
+   }
+  },
+  "all sensors but source": {
+   "recall": {
+    "labels": 882,
+    "found": 0,
+    "nearby": 0,
+    "unresolved": 0,
+    "wrong-algorithm": 0,
+    "missed": 882,
+    "purpose": {"correct": 0, "unknown": 0, "wrong": 0},
+    "name": {"exact": 0, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 0, "wrong": 0},
+    "found_share": 0.0,
+    "fully_correct_share": 0.0
+   },
+   "precision": {"findings": 0, "true": 0, "false": 0, "unresolved": 0, "unjudged": 0, "reasons": {}, "precision_low": null, "precision_high": null}
+  },
+  "tool, unchanged": {
+   "recall": {
+    "labels": 882,
+    "found": 167,
+    "nearby": 0,
+    "unresolved": 9,
+    "wrong-algorithm": 12,
+    "missed": 694,
+    "purpose": {"correct": 142, "unknown": 18, "wrong": 7},
+    "name": {"exact": 153, "less-specific": 14, "more-specific": 0},
+    "mode": {"right": 4, "missing": 8, "wrong": 0},
+    "found_share": 0.1893,
+    "fully_correct_share": 0.161
+   },
+   "precision": {
+    "findings": 1418,
+    "true": 343,
+    "false": 149,
+    "unresolved": 117,
+    "unjudged": 809,
+    "reasons": {"not-a-use": 101, "wrong-algorithm": 36, "wrong-purpose": 12, "test-code": 37, "import-line": 64, "not-security": 25},
+    "precision_low": 0.2419,
+    "precision_high": 0.8124
+   }
+  },
+  "tool, one line down": {
+   "recall": {
+    "labels": 882,
+    "found": 7,
+    "nearby": 17,
+    "unresolved": 2,
+    "wrong-algorithm": 8,
+    "missed": 848,
+    "purpose": {"correct": 7, "unknown": 0, "wrong": 0},
+    "name": {"exact": 7, "less-specific": 0, "more-specific": 0},
+    "mode": {"right": 0, "missing": 0, "wrong": 1},
+    "found_share": 0.0079,
+    "fully_correct_share": 0.0079
+   },
+   "precision": {
+    "findings": 1418,
+    "true": 35,
+    "false": 17,
+    "unresolved": 35,
+    "unjudged": 1331,
+    "reasons": {"not-a-use": 6, "wrong-algorithm": 11, "import-line": 32, "not-security": 3},
+    "precision_low": 0.0247,
+    "precision_high": 0.9633
+   }
+  },
+  "tool, one line up": {
+   "recall": {
+    "labels": 882,
+    "found": 13,
+    "nearby": 7,
+    "unresolved": 1,
+    "wrong-algorithm": 14,
+    "missed": 847,
+    "purpose": {"correct": 11, "unknown": 2, "wrong": 0},
+    "name": {"exact": 7, "less-specific": 6, "more-specific": 0},
+    "mode": {"right": 6, "missing": 0, "wrong": 0},
+    "found_share": 0.0147,
+    "fully_correct_share": 0.0125
+   },
+   "precision": {
+    "findings": 1418,
+    "true": 38,
+    "false": 29,
+    "unresolved": 33,
+    "unjudged": 1318,
+    "reasons": {"not-a-use": 12, "wrong-algorithm": 17, "import-line": 29, "not-security": 3},
+    "precision_low": 0.0268,
+    "precision_high": 0.9563
+   }
+  }
+ }
+}

@@ -1,0 +1,5 @@
+{"schema": 1, "project": "rb-jwt", "commit": "ed2fbc49509fe11e8442eac24fe30fd2d9e28ea1", "findings": [
+  {"file": "lib/jwt/jwk/akp.rb", "line": 69, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "line_sha256": "8aadd05ec7d8287d7031ee8e9cf4b26f580c5ee803438cf1e7c2f7270ed5b271"},
+  {"file": "lib/jwt/jwk/hmac.rb", "line": 61, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "line_sha256": "d90057d34f3e5870999a46323ac42ed7bbcdb0091bd2e10bcd0a85af904bb1ee"},
+  {"file": "lib/jwt/jwk/thumbprint.rb", "line": 15, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "line_sha256": "199c00ec0c815508d0c49d76f989e83a1bd89472eaa09cf3bb9bec7b9f5ee1aa"}
+]}
