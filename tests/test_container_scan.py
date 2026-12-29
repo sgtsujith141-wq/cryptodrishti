@@ -505,6 +505,7 @@ def test_the_cbom_carries_correlation_without_changing_assurance(tmp_path):
             ASSURANCE_OBSERVED)
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_directory_scanning_still_works_unchanged(tmp_path):
     """The regression that would matter most."""
     (tmp_path / "a.py").write_text(

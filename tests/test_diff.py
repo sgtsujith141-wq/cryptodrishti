@@ -44,6 +44,7 @@ def test_identical_scans_have_no_changes(tmp_path):
     assert out["summary"]["unchanged"] == len(a.findings)
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_added_removed_and_parameter_change(tmp_path):
     _write(tmp_path, BASE_FILES)
     base = _scan(tmp_path)

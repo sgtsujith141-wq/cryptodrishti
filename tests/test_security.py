@@ -310,6 +310,7 @@ def test_an_expired_deadline_ends_the_walk_rather_than_running_to_completion(tmp
     assert policy.report()["incomplete"].startswith("scan deadline")
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_a_scan_reports_its_own_completeness(tmp_path):
     from app import orchestrator
 

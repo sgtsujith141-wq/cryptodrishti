@@ -51,6 +51,21 @@ def make_finding(algorithm: str = "rsa-2048", *, scanner: str = "source",
 
 
 @pytest.fixture
+def broad_rules(monkeypatch):
+    """Treat every language as fully covered by the source rules.
+
+    A language read with limited rules makes a scan PARTIAL by itself. Tests of
+    any *other* cause of COMPLETE or PARTIAL need that one out of the way.
+    """
+    try:
+        from app.knowledge.rules import LANGUAGE_DEPTH
+    except ImportError:             # no rule pack states its depth yet
+        return
+    for language in list(LANGUAGE_DEPTH):
+        monkeypatch.setitem(LANGUAGE_DEPTH, language, "broad")
+
+
+@pytest.fixture
 def finding():
     return make_finding
 

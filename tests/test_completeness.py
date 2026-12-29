@@ -41,6 +41,7 @@ def _loopback_policy(port: int) -> NetPolicy:
 
 # ---- the states ----------------------------------------------------------
 
+@pytest.mark.usefixtures("broad_rules")
 def test_clean_directory_scan_is_complete(tmp_path):
     r = orchestrator.scan_target(_tree(tmp_path), time_budget=60)
     block = r.stats["completeness"]
@@ -141,6 +142,7 @@ def test_source_file_cap_is_reported(tmp_path):
                for x in r.stats["completeness"]["reasons"])
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_source_cap_equal_to_file_count_is_not_partial(tmp_path):
     for i in range(2):
         (tmp_path / f"m{i}.py").write_text("x = 1\n")
@@ -178,6 +180,7 @@ def test_missing_cryptography_makes_certificate_sensor_partial(tmp_path, monkeyp
     assert any("cryptography" in x for x in block["reasons"])
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_symlink_escape_is_an_exclusion_not_incompleteness(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()

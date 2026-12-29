@@ -517,6 +517,7 @@ def _scan(archive=None, cert_pem=None, routes=None, **kw):
     return result, t
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_remote_scan_runs_the_full_pipeline_with_provenance():
     pem, _ = self_signed_pem()
     result, _ = _scan(cert_pem=pem)
