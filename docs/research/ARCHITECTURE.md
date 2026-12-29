@@ -138,14 +138,14 @@ classDiagram
         assurance, context
     }
     class AssetOverride {
-        asset_key  "v2 identity"
+        asset_key  "v3 identity"
         shelf_life_years, migration_years
         criticality, sensitivity
         constraints, note
     }
     ScanResult "1" --> "*" Finding
     Finding "1" --> "*" Evidence
-    AssetOverride ..> Finding : matched by asset_key (v2, or a unique v1 key)
+    AssetOverride ..> Finding : matched by asset_key (v3, or an older key that is still one asset)
 ```
 
 `Finding.algorithm` is always a key of the registry in
