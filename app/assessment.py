@@ -203,6 +203,11 @@ def _legacy_keys(finding, location: str) -> tuple[str, str]:
                                       _container_state(finding))))
 
 
+def legacy_asset_key(finding) -> str:
+    """The version 1 key: algorithm, asset type, purpose, scanner, location."""
+    return _legacy_keys(finding, finding.primary_location or "")[0]
+
+
 def _legacy_candidates(findings: list, overrides: dict) -> dict[str, list[int]]:
     """For each saved legacy key, the positions of every asset it covered."""
     rows: dict[tuple, list[int]] = {}

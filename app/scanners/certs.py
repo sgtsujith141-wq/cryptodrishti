@@ -335,6 +335,14 @@ def cert_sha256(cert) -> str:
         cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
+def _serial(cert) -> str:
+    """The serial in hex. Old roots carry a zero or negative one, which the
+    library warns about each time; it identifies the certificate regardless."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return format(cert.serial_number, "x")
+
+
 # Long enough for an RSA-16384 or SLH-DSA key, short enough that a stray
 # marker cannot make the reader hash the rest of a large file.
 _MAX_PEM_BLOCK = 64_000
@@ -504,7 +512,7 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods,
         extra={
             "subject": subject[:200], "issuer": issuer[:200],
             "certificate_sha256": digest, "spki_sha256": spki,
-            "serial": format(cert.serial_number, "x"),
+            "serial": _serial(cert),
             "not_before": str(not_before.date()), "not_after": str(not_after.date()),
             "signature_algorithm": sig_name, "expired": expired,
             "remaining_years": round(remaining_years, 2),
@@ -586,10 +594,27 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods,
     return out
 
 
+def _is_der(data: bytes) -> bool:
+    """Whether the bytes are one ASN.1 SEQUENCE and nothing else.
+
+    The first byte alone is not enough: 0x30 is also the character "0".
+    """
+    if len(data) < 2 or data[0] != 0x30:
+        return False
+    if data[1] < 0x80:
+        size = 2 + data[1]
+    else:
+        width = data[1] & 0x7F
+        if width == 0:
+            return data.rstrip(b"\r\n").endswith(b"\x00\x00")     # indefinite length
+        size = 2 + width + int.from_bytes(data[2:2 + width], "big")
+    return size <= len(data) <= size + 2
+
+
 def _scan_der(data: bytes, path: Path, rel: str, mods, findings: list[Finding],
               coverage: Optional[dict]) -> None:
     """A certificate or key file with no PEM block in it."""
-    if data[:1] != b"\x30":
+    if not _is_der(data):
         # Not a DER structure either: a keyboard map called us.key, a template,
         # an empty placeholder. Nothing cryptographic was missed.
         C.count(coverage, "excluded",

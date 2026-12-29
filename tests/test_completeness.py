@@ -239,3 +239,92 @@ def test_source_deadline_stops_queued_work(tmp_path):
     assert elapsed < 0.6, elapsed
     # Every started file is counted; nothing ran that the stats do not show.
     assert len(started) == stats["files_scanned"]
+
+
+# ---- nothing inspected ---------------------------------------------------
+
+def test_an_empty_directory_is_not_a_clean_estate(tmp_path):
+    block = orchestrator.scan_target(tmp_path, time_budget=60).stats["completeness"]
+    assert block["state"] == C.FAILED
+    assert block["nothing_inspected"] is True
+    assert "contains no files" in block["reasons"][0]
+
+
+def test_a_directory_of_unsupported_files_is_not_complete(tmp_path):
+    (tmp_path / "notes.txt").write_text("hello\n")
+    block = orchestrator.scan_target(tmp_path, time_budget=60).stats["completeness"]
+    assert block["state"] == C.FAILED
+    assert "no file of a kind" in block["reasons"][0]
+
+
+def test_an_unsupported_single_file_is_named(tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("hello\n")
+    block = orchestrator.scan_target(path, time_budget=60).stats["completeness"]
+    assert block["state"] == C.FAILED
+    assert "notes.txt" in block["reasons"][0]
+
+
+def test_a_single_file_is_read_by_the_sensors_that_apply(tmp_path):
+    tree = _tree(tmp_path)
+    (tree / "other.py").write_text("import hashlib\nhashlib.sha1(b'x')\n")
+    (tree / "requirements.txt").write_text("cryptography==42.0\n")
+    r = orchestrator.scan_target(tree / "app.py", time_budget=60)
+    assert r.stats["files_scanned"] == 1
+    assert {e.location for f in r.findings for e in f.evidence} == {"app.py"}
+    assert {f.algorithm for f in r.findings} == {"md5"}
+    deps = orchestrator.scan_target(tree / "requirements.txt", time_budget=60)
+    assert deps.stats["manifests_scanned"] == 1
+    assert any(f.rule_id == "dep.library" for f in deps.findings)
+
+
+def test_key_stores_are_counted_and_named_in_one_line(tmp_path):
+    for i in range(12):
+        (tmp_path / f"s{i:02}.p12").write_bytes(b"\x30\x03\x02\x01\x03")
+    (tmp_path / "vault.kdbx").write_bytes(b"x")           # excluded by policy
+    (tmp_path / "text.asc").write_text("= An AsciiDoc page\n")
+    _tree(tmp_path)
+    block = orchestrator.scan_target(tmp_path, time_budget=60).stats["completeness"]
+    named = [r for r in block["reasons"] if "PKCS#12" in r]
+    assert len(named) == 1 and "12 artefact" in named[0] and "s00.p12" in named[0]
+    assert not any("vault" in r or "text.asc" in r for r in block["reasons"])
+    assert block["exclusions"]["credential store, never read"]
+    assert block["state"] == C.PARTIAL
+
+
+def test_unread_pem_blocks_and_der_keys_are_reported(tmp_path):
+    (tmp_path / "req.pem").write_text(
+        "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n")
+    (tmp_path / "k.der").write_bytes(b"\x30\x03\x02\x01\x03")
+    (tmp_path / "us.key").write_text("0123 a keyboard map\n")
+    r = orchestrator.scan_target(tmp_path, sensors=["certificate"], time_budget=60)
+    reasons = " ".join(r.stats["completeness"]["reasons"])
+    assert "req.pem: CERTIFICATE REQUEST" in reasons and "k.der" in reasons
+    assert "us.key" not in reasons
+
+
+def test_skipped_directories_are_listed_as_exclusions(tmp_path):
+    _tree(tmp_path)
+    for name in ("dist", ".git"):
+        (tmp_path / name).mkdir()
+    block = orchestrator.scan_target(tmp_path, sensors=["source"]).stats["completeness"]
+    assert block["exclusions"] == {"directory skipped by name: dist": 1}
+
+
+# ---- language depth ------------------------------------------------------
+
+def test_shallow_languages_make_a_scan_partial_in_two_lines_at_most():
+    stats = {"sensors_run": ["source"], "files_scanned": 60,
+             "languages": {"csharp": 41, "ruby": 12, "c": 5, "python": 2},
+             "language_depth": {"csharp": "limited", "ruby": "limited",
+                                "c": "generic", "python": "broad"}}
+    block = C.assess(stats, ["source"])
+    assert block["state"] == C.PARTIAL
+    assert block["reasons"][0].startswith("source: 41 C#, 12 Ruby file(s) read with limited")
+    assert len(block["reasons"]) == 2
+    assert not any("Python" in r for r in block["reasons"])
+
+
+def test_a_scan_without_depth_information_is_still_assessed():
+    stats = {"sensors_run": ["source"], "files_scanned": 1, "languages": {"go": 1}}
+    assert C.assess(stats, ["source"])["state"] == C.COMPLETE
