@@ -23,14 +23,39 @@ from ..models import ASSET_LIBRARY, ASSET_MATERIAL, Evidence, Finding
 # a real finding -- it should still appear in the inventory -- but it is not
 # the same risk as one in a deployed service, and ranking it first makes the
 # whole report look naive.
-_TEST_PATH = re.compile(
-    r"(^|/)(tests?|testing|testdata|test-data|fixtures?|spec|specs|examples?|"
-    r"sample|samples|demo|demos|benchmarks?|docs?)(/|$)"
-    r"|(^|/)test_[^/]*$"
-    r"|_test\.(go|py|java|c|cc|cpp|js|ts)$"
-    r"|\.(test|spec)\.(js|ts|jsx|tsx)$",
-    re.IGNORECASE,
-)
+#
+# Directory names are matched a word at a time -- `integration-tests`,
+# `rustls-test`, `Acme.Tests` -- so that `attest`, `contest` and `latest`, which
+# merely contain the letters, stay production code.
+_TEST_DIR = re.compile(
+    r"^(?:.*[-_. ])?(?:tests?|testing|testdata|testutils?|testsuites?|fixtures?|"
+    r"examples?|samples?|demos?|bench(?:es|marks?)?|mocks?|e2e)(?:[-_. ].*)?$"
+    r"|^(?:docs?|specs?)$"
+    r"|^__(?:tests|mocks|fixtures|snapshots)__$"
+    r"|^(?:.*-)?ci$|^fuzz(?:ing|ers?)?$|^bogo$",
+    re.IGNORECASE)
+# `UnitTests`, `CryptoSwiftTests`, `androidTest`, `testFixtures`, `TestUtils`.
+# The capital is what marks the word, so this one is case-sensitive.
+_TEST_DIR_CAMEL = re.compile(r"^.*[A-Za-z0-9]Tests?$|^[Tt]ests?[A-Z].*$")
+
+_CODE = (r"(?:go|py|pyx|java|kt|kts|scala|groovy|c|cc|cpp|cxx|h|hpp|m|mm|js|mjs|cjs|jsx|"
+         r"ts|mts|cts|tsx|rb|php|cs|rs|swift|dart|exs?|sh)")
+_TEST_FILE = re.compile(
+    r"^test[_-][^/]*$|^conftest\.py$|^tests?\." + _CODE + r"$"
+    r"|(?<!self)[-_.](?:tests?|spec)\." + _CODE + r"$",
+    re.IGNORECASE)
+_TEST_FILE_CAMEL = re.compile(
+    r"[A-Za-z0-9](?:Tests?|TestCase|TestBase|IT|ITCase)\.(?:java|kt|scala|groovy|cs|php)$"
+    # Singular `Test` is left out for Swift: CryptoSwift's PrimeTest.swift is
+    # the primality test its RSA key generation runs.
+    r"|[A-Za-z0-9]Tests\.(?:swift|m|mm)$"
+    r"|^Test[A-Z][^/]*\.(?:java|kt|scala|groovy|cs)$"
+    r"|[A-Za-z0-9]Spec\.(?:groovy|scala|kt|swift|js|ts)$")
+
+# Maven and Gradle put shipped code under src/main. Below it a directory is a
+# Java package: `com/example`, `java/security/spec` and `org/acme/demo` are
+# production names there, whatever they would mean elsewhere.
+_JVM_PRODUCTION_ROOT = re.compile(r"(?:^|/)src/(?:\w+M|m)ain/", re.IGNORECASE)
 
 _VENDORED_PATH = re.compile(
     r"(^|/)(vendor|third_party|thirdparty|external|node_modules|deps)(/|$)",
@@ -38,11 +63,22 @@ _VENDORED_PATH = re.compile(
 )
 
 
+def _is_test_path(loc: str) -> bool:
+    head, _, name = loc.rpartition("/")
+    if _TEST_FILE.search(name) or _TEST_FILE_CAMEL.search(name):
+        return True
+    shipped = _JVM_PRODUCTION_ROOT.search(loc)
+    if shipped:
+        head = loc[:shipped.start()]
+    return any(_TEST_DIR.match(d) or _TEST_DIR_CAMEL.match(d)
+               for d in head.split("/") if d)
+
+
 @lru_cache(maxsize=65536)
 def path_class(location: str) -> str:
     """Classify a path as production, test or vendored code."""
     loc = location.replace("\\", "/")
-    if _TEST_PATH.search(loc):
+    if _is_test_path(loc):
         return "test"
     if _VENDORED_PATH.search(loc):
         return "vendored"
