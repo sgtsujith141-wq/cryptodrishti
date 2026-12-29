@@ -8,7 +8,7 @@ Two passes:
    confidence.
 
 2. **Pattern pass** (every language). Applies the rule pack from
-   ``knowledge.rules_source``. A match inside a comment or a docstring is
+   ``knowledge.rules``. A match inside a comment or a docstring is
    dropped, which removes the bulk of false positives in C and Java codebases
    where licence headers and design notes mention algorithms by name.
 
@@ -668,6 +668,8 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
         lang = rs.language_for(f.name) or "other"
         langs[lang] = langs.get(lang, 0) + 1
     stats["languages"] = dict(sorted(langs.items(), key=lambda kv: -kv[1]))
+    stats["language_depth"] = {lang: rs.LANGUAGE_DEPTH.get(lang, "generic")
+                               for lang in stats["languages"]}
 
     one = scan_one or scan_file
     problems: list[str] = []

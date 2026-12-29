@@ -194,3 +194,31 @@ def test_carriage_returns_do_not_shift_line_numbers():
     for eol in ("\r\n", "\r"):
         assert _hits(f"import hashlib{eol}{eol}hashlib.md5(b''){eol}", "x.py") == [
             ("py.ast.hashlib.md5", 3)]
+
+
+# -- depth and packaging ------------------------------------------------------
+
+def test_every_language_states_how_deep_its_rules_go(tmp_path):
+    assert set(rs.LANGUAGE_DEPTH) == set(rs.EXT_LANG.values())
+    assert set(rs.LANGUAGE_DEPTH.values()) <= {"broad", "limited", "generic"}
+    (tmp_path / "a.cs").write_text("class A {}\n")
+    _, stats = source.scan(tmp_path)
+    assert stats["languages"] == {"csharp": 1}
+    assert stats["language_depth"] == {"csharp": rs.LANGUAGE_DEPTH["csharp"]}
+
+
+def test_the_former_rules_module_is_the_same_rules():
+    from app.knowledge import rules
+    assert rs.RULES is rules.RULES
+    ids = [r.id for r in rs.RULES]
+    assert len(ids) == len(set(ids))
+
+
+def test_every_package_directory_is_declared_for_the_wheel():
+    import tomllib
+    root = Path(__file__).resolve().parent.parent
+    declared = set(tomllib.loads((root / "pyproject.toml").read_text())
+                   ["tool"]["setuptools"]["packages"])
+    present = {".".join(p.parent.relative_to(root).parts)
+               for p in (root / "app").rglob("__init__.py")}
+    assert present <= declared
