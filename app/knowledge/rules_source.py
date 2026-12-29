@@ -15,6 +15,7 @@ cryptographer.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -30,19 +31,35 @@ from ..models import (
 # --------------------------------------------------------------------------
 
 EXT_LANG = {
-    ".java": "java", ".kt": "java", ".scala": "java", ".groovy": "java",
+    # Kotlin, Scala and Groovy call the same JCE classes as Java.
+    ".java": "java", ".kt": "java", ".kts": "java", ".scala": "java",
+    ".groovy": "java",
     ".py": "python", ".pyi": "python",
-    ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".hpp": "c", ".cxx": "c",
+    # Python's grammar does not cover Cython, so these get pattern rules only:
+    # the Python ones and, because Cython exists to call C, the C ones.
+    ".pyx": "cython", ".pxd": "cython", ".pxi": "cython",
+    ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c",
+    ".hh": "c", ".hpp": "c", ".hxx": "c", ".m": "c", ".mm": "c",
     ".go": "go",
     ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js",
-    ".ts": "js", ".tsx": "js",
+    ".ts": "js", ".mts": "js", ".cts": "js", ".tsx": "js",
     ".cs": "csharp",
-    ".rb": "ruby",
-    ".php": "php",
+    ".rb": "ruby", ".rake": "ruby", ".gemspec": "ruby",
+    ".php": "php", ".phtml": "php",
     ".rs": "rust",
     ".swift": "swift",
-    ".m": "c", ".mm": "c",
 }
+
+# A language read with the rules of others, in addition to rules of its own.
+_ALSO_READ_AS = {"cython": ("python", "c")}
+
+# Source code this tool has no rules for. Named so that a scan can say it
+# passed over them; anything in neither table is not taken for source code.
+NO_RULES_EXT = frozenset({
+    ".asm", ".s", ".pl", ".pm", ".sh", ".bash", ".ps1", ".lua", ".dart", ".vb",
+    ".fs", ".ex", ".exs", ".erl", ".clj", ".hs", ".ml", ".jl", ".zig", ".nim",
+    ".d", ".sol", ".pas", ".f90", ".cob", ".cbl", ".vue", ".svelte", ".jsp",
+})
 
 # --------------------------------------------------------------------------
 # Resolvers
@@ -478,7 +495,7 @@ _add(
       resolve_capture, "PyCryptodome cipher used", "", 0.9, purpose=P.ENCRYPTION),
 
     R("py.rsa.generate", ("python",),
-      r'rsa\.generate_private_key\s*\([^)]*key_size\s*=\s*(?P<size>\d{3,5})',
+      r'rsa\.generate_private_key\s*\([^)]{0,2000}key_size\s*=\s*(?P<size>\d{3,5})',
       resolve_keysize("rsa"),
       "RSA key pair generated", "", 0.95),
 
@@ -973,12 +990,10 @@ _BY_LANG: dict[str, list[SourceRule]] = {}
 
 def rules_for(lang: str) -> list[SourceRule]:
     if lang not in _BY_LANG:
-        _BY_LANG[lang] = [r for r in RULES if r.applies_to(lang)]
+        names = (lang, *_ALSO_READ_AS.get(lang, ()))
+        _BY_LANG[lang] = [r for r in RULES if any(r.applies_to(n) for n in names)]
     return _BY_LANG[lang]
 
 
 def language_for(path: str) -> Optional[str]:
-    for ext, lang in EXT_LANG.items():
-        if path.endswith(ext):
-            return lang
-    return None
+    return EXT_LANG.get(os.path.splitext(path)[1].lower())
