@@ -566,10 +566,17 @@ def _add_provenance_properties(comp: dict[str, Any], f: Finding) -> None:
         props.append({"name": "provenance:repository", "value": str(prov["repository"])})
     if prov.get("commit"):
         props.append({"name": "provenance:commit", "value": str(prov["commit"])})
-    for e in f.evidence:
-        if e.artefact:
-            props.append({"name": "evidence:publicKeyIdentity", "value": e.artefact})
-            break
+    # Only a public key digest is a public key identity; evidence can also
+    # carry the digest of a whole certificate or of a private key block.
+    spki = next((e.artefact for e in f.evidence
+                 if e.artefact.startswith("spki-sha256:")), "")
+    if spki:
+        props.append({"name": "evidence:publicKeyIdentity", "value": spki})
+    if f.asset_type == ASSET_CERTIFICATE:
+        for key, name in (("certificate_sha256", "certificate:sha256"),
+                          ("serial", "certificate:serialNumber")):
+            if extra.get(key):
+                props.append({"name": name, "value": str(extra[key])})
 
 
 def _library_component(f: Finding) -> dict[str, Any]:

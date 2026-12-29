@@ -11,10 +11,13 @@ reason about instead of 651 they cannot.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from functools import lru_cache
 from typing import Iterable
 
-from ..models import ASSURANCE_RANK, Finding, strongest_assurance
+from ..models import ASSET_LIBRARY, ASSET_MATERIAL, Evidence, Finding
 
 # Paths that are not production code. A private key in a unit-test fixture is
 # a real finding -- it should still appear in the inventory -- but it is not
@@ -35,6 +38,7 @@ _VENDORED_PATH = re.compile(
 )
 
 
+@lru_cache(maxsize=65536)
 def path_class(location: str) -> str:
     """Classify a path as production, test or vendored code."""
     loc = location.replace("\\", "/")
@@ -68,6 +72,81 @@ def criticality_for(f: Finding) -> float:
     return CRITICALITY["production"]
 
 
+# What kind of material a rule found. The three generic source rules and the
+# key-file rule all resolve to algorithm "unknown", so the kind is the only
+# thing that keeps a private key, a certificate and a password apart.
+KIND_PRIVATE_KEY = "private-key"
+KIND_CERTIFICATE = "certificate"
+KIND_SECRET = "secret"
+
+_MATERIAL_KIND = {
+    "cert.x509": KIND_CERTIFICATE,
+    "cert.privatekey": KIND_PRIVATE_KEY,
+    "any.private.key.inline": KIND_PRIVATE_KEY,
+    "any.certificate.inline": KIND_CERTIFICATE,
+    "any.hardcoded.secret": KIND_SECRET,
+}
+
+_ASSIGNED_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*[:=]")
+
+
+def material_kind(f: Finding) -> str:
+    """Private key, certificate, secret, or "" for anything else."""
+    if f.rule_id in _MATERIAL_KIND:
+        return _MATERIAL_KIND[f.rule_id]
+    if f.asset_type == ASSET_MATERIAL:
+        return str((f.extra or {}).get("material_type") or "material")
+    return ""
+
+
+def identity(f: Finding) -> str:
+    """The distinct thing in the world this hit is about, or "".
+
+    Empty means the resolved algorithm and its parameters *are* the identity:
+    forty AES-256-GCM call sites are one migration item. For everything else
+    something more specific is needed, taken in this order:
+
+    * a certificate is itself, by the SHA-256 of the whole certificate, so one
+      certificate at five paths is one asset and two certificates over one key
+      are two;
+    * a private key is itself, by the SHA-256 of its encoded block;
+    * a secret is the name it is assigned to in the file that holds it. The
+      value is deliberately not hashed: ids leave the tool in the CBOM, and a
+      hash of a guessable secret can be tested offline;
+    * material whose content was not available is one asset per file, the
+      finest unit that is certainly stable when the file is edited;
+    * a library is its name and version;
+    * an algorithm nobody resolved is the rule that saw it. Two unknowns have
+      nothing in common except that both are unknown.
+
+    Stored on the finding by ``normalize`` and read back from there, so a
+    saved asset keeps its identity when its evidence is reordered or trimmed.
+    """
+    extra = f.extra or {}
+    if "identity" in extra:
+        return extra["identity"]
+    if f.rule_id in ("cert.x509", "net.cert") and extra.get("certificate_sha256"):
+        return "cert-sha256:" + extra["certificate_sha256"]
+
+    kind = material_kind(f)
+    if kind:
+        first = f.evidence[0] if f.evidence else None
+        if first is None:
+            return kind
+        if kind == KIND_SECRET:
+            named = _ASSIGNED_NAME.search(first.symbol or "")
+            return f"secret:{first.location}:{named.group(1) if named else ''}"
+        if first.artefact and f.rule_id != "cert.x509":
+            return first.artefact
+        return f"{kind}:{first.location}"
+
+    if f.asset_type == ASSET_LIBRARY and f.rule_id != "dep.provides" and extra.get("library"):
+        return f"library:{extra['library']}@{extra.get('version') or ''}"
+    if f.algorithm == "unknown":
+        return f"rule:{f.rule_id}"
+    return ""
+
+
 def group_key(f: Finding) -> tuple:
     """What makes two hits the same cryptographic asset.
 
@@ -80,10 +159,19 @@ def group_key(f: Finding) -> tuple:
     ``assurance`` is part of it for the same reason in the other direction: a
     library that *can* do RSA and a call site that *does* must not collapse
     into one row whose evidence no longer says which is which.
+
+    ``identity`` is what stops unlike things from merging because no detector
+    could name an algorithm for either of them.
     """
     return (f.algorithm, f.asset_type, f.mode or "", f.padding or "",
             f.key_size or 0, f.scanner, f.purpose, f.assurance,
-            _container_state(f), _endpoint_scope(f))
+            _container_state(f), _endpoint_scope(f), identity(f))
+
+
+def asset_id(f: Finding) -> str:
+    """The published id of an asset: a digest of what it is, not of its hits."""
+    basis = "|".join(str(x) for x in group_key(f))
+    return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
 def _container_state(f: Finding) -> str:
@@ -110,47 +198,76 @@ _ENDPOINT_SPECIFIC_RULES = frozenset({"net.pqgroup", "net.unreachable", "net.cip
 def _endpoint_scope(f: Finding) -> str:
     if f.rule_id in _ENDPOINT_SPECIFIC_RULES and f.evidence:
         return f"{f.rule_id}@{f.evidence[0].location}"
+    if f.rule_id == "net.cert":
+        # One certificate served by two endpoints is one asset, unless it
+        # verified on one and not on the other: a row can state one verdict.
+        return f"trust:{(f.extra or {}).get('trust_verified')}"
     return ""
 
 
+_CLASS_RANK = {"production": 0, "vendored": 1, "test": 2}
+
+
+def _evidence_order(e: Evidence) -> tuple:
+    """Production code first, then by position. Total over distinct evidence."""
+    return (_CLASS_RANK[path_class(e.location)], e.location, e.line or 0,
+            e.symbol or "", e.artefact, -e.confidence, e.technique,
+            e.assurance, e.context, e.snippet)
+
+
+def _hit_order(f: Finding) -> tuple:
+    """A total order over raw hits, whatever order files or threads gave them.
+
+    The first hit of a group supplies the asset's rule id, title and detail,
+    so this order decides them: the production hit that sorts first by path
+    and line. ``extra`` comes last to separate hits that differ in nothing
+    else.
+    """
+    head = _evidence_order(f.evidence[0]) if f.evidence else (-1,)
+    return (head, f.rule_id, f.algorithm, f.asset_type, f.scanner, f.purpose,
+            f.mode or "", f.padding or "", f.key_size or 0, f.title, f.detail,
+            json.dumps(f.extra, sort_keys=True, default=str))
+
+
 def normalize(findings: Iterable[Finding]) -> list[Finding]:
-    """Merge detector hits into distinct cryptographic assets."""
+    """Merge detector hits into distinct cryptographic assets.
+
+    The result -- ids, titles, rule ids, evidence order and the order of the
+    rows -- depends only on the set of hits, not on their arrival order.
+    """
     grouped: dict[tuple, Finding] = {}
+    sites: dict[tuple, set[tuple]] = {}
+    rules: dict[tuple, set[str]] = {}
 
     for f in findings:
+        f.evidence.sort(key=_evidence_order)
+
+    for f in sorted(findings, key=_hit_order):
         key = group_key(f)
+        rules.setdefault(key, set()).add(f.rule_id)
         existing = grouped.get(key)
         if existing is None:
             grouped[key] = f
+            sites[key] = {e.site for e in f.evidence}
             continue
 
-        existing.merge(f)
-        # Keep the most informative title and detail from whichever hit had one.
-        if not existing.detail and f.detail:
-            existing.detail = f.detail
-        if f.rule_id and f.rule_id not in existing.extra.setdefault("rule_ids", []):
-            existing.extra["rule_ids"].append(f.rule_id)
+        existing.absorb_evidence(f.evidence, sites[key])
+        existing.confidence = max(existing.confidence, f.confidence)
+        # The first hit that explains itself speaks for the asset.
+        existing.detail = existing.detail or f.detail
+        existing.purpose_evidence = existing.purpose_evidence or f.purpose_evidence
 
-    out = list(grouped.values())
-
-    # Finding ids come from a fingerprint that does not see every grouping
-    # dimension, so two distinct assets can share one. The store keys on
-    # (scan, id), and a collision would fail the save. Disambiguate
-    # deterministically from the group key; the first keeps its id.
-    seen: dict[str, int] = {}
-    for f in out:
-        if f.id in seen:
-            import hashlib
-            basis = f.id + "|" + "|".join(str(x) for x in group_key(f))
-            f.id = hashlib.sha256(basis.encode()).hexdigest()[:16]
-        seen[f.id] = 1
+    out = [grouped[key] for key in sorted(grouped, key=lambda k: tuple(map(str, k)))]
+    for key, f in grouped.items():
+        f.id = asset_id(f)
+        # Every rule that contributed, because the classical-defect floor is
+        # taken over all of them rather than over whichever is shown.
+        f.extra["rule_ids"] = sorted(r for r in rules[key] if r)
+        f.extra["identity"] = identity(f)
 
     for f in out:
         # Evidence ordered so production code is what an operator sees first.
-        f.evidence.sort(key=lambda e: (
-            {"production": 0, "vendored": 1, "test": 2}[path_class(e.location)],
-            e.location, e.line or 0,
-        ))
+        f.evidence.sort(key=_evidence_order)
         counts: dict[str, int] = {}
         for e in f.evidence:
             k = path_class(e.location)

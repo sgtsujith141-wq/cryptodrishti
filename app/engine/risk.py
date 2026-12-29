@@ -708,7 +708,11 @@ def score_finding(f: Finding, qday: QDayModel, now_year: Optional[float] = None,
 
     score = (base * crit * exposure_mult * mosca_term * occ_term
              * conf_term * assurance_term * purpose_term * state_term)
-    floor = CLASSICAL_DEFECT_FLOOR.get(f.rule_id, 0.0) * crit * state_term
+    # Over every rule that contributed evidence: a defect does not stop being
+    # one because a different rule supplied the row's headline.
+    rule_ids = {f.rule_id, *((f.extra or {}).get("rule_ids") or ())}
+    floor = (max(CLASSICAL_DEFECT_FLOOR.get(r, 0.0) for r in rule_ids)
+             * crit * state_term)
     score = max(score, floor)
 
     f.risk_score = round(max(0.0, min(100.0, score)), 1)

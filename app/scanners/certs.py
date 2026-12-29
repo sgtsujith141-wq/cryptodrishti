@@ -11,7 +11,10 @@ Handles PEM and DER encoded X.509, PKCS#12 bundles, and bare private keys.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import datetime as dt
+import hashlib
 import os
 import re
 import warnings
@@ -248,7 +251,6 @@ def spki_sha256(cert) -> str:
     of bytes, not an assumption that the repository is what is deployed.
     """
     try:
-        import hashlib
         from cryptography.hazmat.primitives import serialization
         der = cert.public_key().public_bytes(
             serialization.Encoding.DER,
@@ -258,7 +260,91 @@ def spki_sha256(cert) -> str:
         return ""
 
 
-def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
+def cert_sha256(cert) -> str:
+    """Hex SHA-256 of the whole certificate: what makes it *this* certificate."""
+    from cryptography.hazmat.primitives import serialization
+    return hashlib.sha256(
+        cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+
+# Long enough for an RSA-16384 or SLH-DSA key, short enough that a stray
+# marker cannot make the reader hash the rest of a large file.
+_MAX_PEM_BLOCK = 64_000
+_PEM_NOISE = re.compile(rb"\\[nrt]|[^A-Za-z0-9+/=]")
+_PEM_HEADER = re.compile(rb"^[A-Za-z-]+: .*(?:\r?\n[ \t].*)*$", re.MULTILINE)
+
+
+def pem_body(data: bytes, start: int) -> bytes:
+    """The decoded body of the PEM block whose BEGIN marker is at ``start``.
+
+    Returns b"" when no key material follows the marker, which is how a parser
+    that merely mentions a PEM header differs from a file that holds a key.
+    String-literal decoration (quotes, ``\\n`` escapes, concatenation) is
+    dropped, so a block embedded in source decodes to the same bytes as the
+    file it was copied from.
+    """
+    block = data[start:start + _MAX_PEM_BLOCK]
+    opened = block.find(b"-----", len(b"-----BEGIN"))
+    closed = block.find(b"-----END", opened)
+    if opened < 0 or closed < 0:
+        return b""
+    body = _PEM_NOISE.sub(b"", _PEM_HEADER.sub(b"", block[opened + 5:closed]))
+    try:
+        return base64.b64decode(body, validate=True)
+    except binascii.Error:
+        return b""
+
+
+def key_identity(data: bytes, start: int) -> str:
+    """``key-sha256:<hex>`` for a private key block, or "" if it has no body.
+
+    The digest is over the encoded block, so an encrypted key needs no
+    passphrase to be told apart from another. It discloses nothing useful:
+    the input is a full key, not something a reader could enumerate.
+    """
+    body = pem_body(data, start)
+    return "key-sha256:" + hashlib.sha256(body).hexdigest() if len(body) >= 32 else ""
+
+
+def identify_inline(findings: list[Finding], root: Path) -> None:
+    """Give PEM blocks found in source the content identity a key file has.
+
+    The source sensor reports the line a PEM marker is on. Reading the block
+    that follows tells one embedded key from another, and recognises the same
+    key pasted into two files. A marker with no body keeps no identity, and a
+    detector that already supplied one is left alone.
+    """
+    wanted: dict[str, list[tuple[Finding, Evidence]]] = {}
+    for f in findings:
+        if f.rule_id in ("any.private.key.inline", "any.certificate.inline"):
+            for e in f.evidence:
+                if e.line and not e.artefact:
+                    wanted.setdefault(e.location, []).append((f, e))
+    for location, items in wanted.items():
+        try:
+            data = fspolicy.open_checked(root / location, root, config.MAX_FILE_BYTES)
+        except (OSError, fspolicy.PathRefused):
+            continue
+        lines = data.split(b"\n")
+        offsets = [0]
+        for line in lines:
+            offsets.append(offsets[-1] + len(line) + 1)
+        for f, e in items:
+            if e.line > len(lines):
+                continue
+            start = data.find(b"-----BEGIN", offsets[e.line - 1], offsets[e.line])
+            if start < 0:
+                continue
+            if f.rule_id == "any.private.key.inline":
+                e.artefact = key_identity(data, start)
+            else:
+                body = pem_body(data, start)
+                if len(body) >= 32:
+                    e.artefact = "cert-sha256:" + hashlib.sha256(body).hexdigest()
+
+
+def _parse_certificate(der_or_pem: bytes, rel: str, mods,
+                       line: Optional[int] = None) -> list[Finding]:
     x509, rsa, ec, dsa, ed25519 = mods
     try:
         with warnings.catch_warnings():
@@ -326,16 +412,20 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
     if problems:
         detail += " Issues: " + "; ".join(problems) + "."
 
+    digest = cert_sha256(cert)
+    spki = spki_sha256(cert)
+
     key_purpose, key_purpose_why = key_usage_purpose(cert)
     if key_purpose == P.UNKNOWN:
         detail += (" The key's purpose is not resolved: " + key_purpose_why + ".")
 
     ev = Evidence(
-        location=rel, symbol=sig_name, technique=TECH_CERT_PARSE, confidence=0.98,
+        location=rel, line=line, symbol=sig_name, technique=TECH_CERT_PARSE,
+        confidence=0.98,
         context=f"{key_alg} key, {sig_name} signature, expires {not_after.date()}",
         snippet=f"subject={subject[:120]}",
         assurance=ASSURANCE_OBSERVED,
-        artefact=spki_sha256(cert),
+        artefact=spki,
     )
 
     out = [Finding(
@@ -345,6 +435,8 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
         purpose=key_purpose, purpose_evidence=key_purpose_why,
         extra={
             "subject": subject[:200], "issuer": issuer[:200],
+            "certificate_sha256": digest, "spki_sha256": spki,
+            "serial": format(cert.serial_number, "x"),
             "not_before": str(not_before.date()), "not_after": str(not_after.date()),
             "signature_algorithm": sig_name, "expired": expired,
             "remaining_years": round(remaining_years, 2),
@@ -377,7 +469,8 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
             purpose_evidence=("this algorithm produced the signature over the "
                               "certificate, which is a signing operation by "
                               "definition"),
-            evidence=[Evidence(location=rel, symbol=sig_name,
+            evidence=[Evidence(location=rel, line=line, symbol=sig_name,
+                               artefact="cert-sha256:" + digest,
                                technique=TECH_CERT_PARSE, confidence=0.98,
                                context=sig_name, assurance=ASSURANCE_OBSERVED)],
             extra={"format": "X.509", "trust_verified": False},
@@ -398,7 +491,8 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
             rule_id="cert.digest",
             purpose=P.HASHING,
             purpose_evidence="the digest inside the certificate signature algorithm",
-            evidence=[Evidence(location=rel, symbol=sig_name,
+            evidence=[Evidence(location=rel, line=line, symbol=sig_name,
+                               artefact="cert-sha256:" + digest,
                                technique=TECH_CERT_PARSE, confidence=0.98,
                                context=f"{sig_name} over {sig_digest}",
                                assurance=ASSURANCE_OBSERVED)],
@@ -415,7 +509,8 @@ def _parse_certificate(der_or_pem: bytes, rel: str, mods) -> list[Finding]:
             rule_id="cert.weakdigest",
             purpose=P.HASHING,
             purpose_evidence="the digest used inside the certificate signature",
-            evidence=[Evidence(location=rel, symbol=sig_name,
+            evidence=[Evidence(location=rel, line=line, symbol=sig_name,
+                               artefact="cert-sha256:" + digest,
                                technique=TECH_CERT_PARSE, confidence=0.98,
                                assurance=ASSURANCE_OBSERVED)],
             extra={"format": "X.509", "trust_verified": False},
@@ -438,9 +533,12 @@ def scan_file(path: Path, root: Path, mods,
     findings: list[Finding] = []
 
     pem_blocks = 0
+    line, counted = 1, 0
     for m in _PEM_CERT.finditer(data):
         pem_blocks += 1
-        parsed = _parse_certificate(m.group(0), rel, mods)
+        line += data.count(b"\n", counted, m.start())
+        counted = m.start()
+        parsed = _parse_certificate(m.group(0), rel, mods, line)
         if not parsed:
             # A certificate block we could not parse is a certificate we did
             # not inventory. Previously this returned nothing and said nothing.
@@ -464,6 +562,8 @@ def scan_file(path: Path, root: Path, mods,
             purpose_evidence=("a private key file does not state what the key is "
                               "used for"),
             evidence=[Evidence(location=rel, symbol=label,
+                               line=data.count(b"\n", 0, m.start()) + 1,
+                               artefact=key_identity(data, m.start()),
                                technique=TECH_CERT_PARSE, confidence=0.95,
                                assurance=ASSURANCE_OBSERVED)],
             extra={"material_type": "private-key", "format": "PEM"},

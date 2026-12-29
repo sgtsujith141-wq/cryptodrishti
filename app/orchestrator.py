@@ -149,7 +149,7 @@ def _tag_evidence_domain(assets: list[Finding]) -> None:
     for f in assets:
         if f.scanner == "network":
             domain = DOMAIN_RUNTIME
-        elif f.scanner == "container":
+        elif f.scanner.split("/", 1)[0] == "container":
             domain = DOMAIN_IMAGE
         else:
             domain = DOMAIN_REPOSITORY
@@ -292,6 +292,7 @@ def scan_target(
             log.exception("network sensor failed")
         done_weight += 12
 
+    certs.identify_inline(raw, root)
     assets = _finish(raw, result, stats, profile, qday, progress)
     result.stats["raw_hits"] = len(raw)
     result.stats["filesystem_policy"] = fs.report()

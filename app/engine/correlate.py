@@ -210,6 +210,9 @@ def correlate(findings: list[Finding]) -> list[LogicalAsset]:
     finding's algorithm, purpose, assurance, confidence or evidence is
     touched, which is what makes this safe to run after scoring.
     """
+    # Links are recorded in the order findings are visited, so visit them in
+    # one that does not depend on the caller.
+    findings = sorted(findings, key=lambda f: f.id)
     by_id = {f.id: f for f in findings}
     components = _component_map(findings)
 
@@ -318,7 +321,7 @@ def correlate(findings: list[Finding]) -> list[LogicalAsset]:
                     "conflicts": asset.conflicts,
                 }
 
-    assets.sort(key=lambda a: (-len(a.members), a.algorithm, a.purpose))
+    assets.sort(key=lambda a: (-len(a.members), a.algorithm, a.purpose, a.id))
     return assets
 
 

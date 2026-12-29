@@ -278,7 +278,7 @@ def rescore(findings: list, qday, overrides: Optional[dict] = None,
         if rec:
             rec = R.enrich(f, rec, getattr(override, "constraints", None))
         f.recommendation = rec.to_dict() if rec else None
-    findings.sort(key=lambda f: -f.risk_score)
+    findings.sort(key=lambda f: (-f.risk_score, f.id))
     return applied
 
 
