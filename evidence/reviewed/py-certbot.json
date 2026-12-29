@@ -1,0 +1,6 @@
+{"schema": 1, "project": "py-certbot", "commit": "8ed2492b2d0957019e805ba392f491ab2a690d10", "findings": [
+  {"file": "certbot/src/certbot/crypto_util.py", "line": 554, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "8a5c7082ce9d350ec5f2b4d83f35ea0968315dba826be7e8d438ad947463e99b"},
+  {"file": "tools/release_message.py", "line": 27, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "e48154a8ef15d635dc29e6c17b42a7282027724c07a7a12c2da59a2ef394b5fb"},
+  {"file": "tools/release_message.py", "line": 37, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "f1402ca1414ba4dec862fe71852472104216c0b9a60870283b37ab989c66d403"},
+  {"file": "tools/snap/build_remote_single.py", "line": 53, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "89c3c6a0cf16af6128c34e25b477493a372a8c0d4ffbeec2195a1d5875feaf0f"}
+]}

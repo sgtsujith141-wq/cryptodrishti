@@ -1,0 +1,4 @@
+{"schema": 1, "project": "py-pyjwt", "commit": "690858164defad7b191b9ed8d760cbca445c6df8", "findings": [
+  {"file": "jwt/algorithms.py", "line": 935, "algorithm": "rsa", "purpose": "unknown", "verdict": "true", "line_sha256": "f0e1d764c74051fd2928157463e10ed4771dec6a35e224f5a1365c3f114910c6"},
+  {"file": "jwt/algorithms.py", "line": 948, "algorithm": "rsa", "purpose": "unknown", "verdict": "true", "line_sha256": "f0e1d764c74051fd2928157463e10ed4771dec6a35e224f5a1365c3f114910c6"}
+]}

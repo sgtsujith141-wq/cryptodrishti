@@ -1,0 +1,324 @@
+{
+ "schema": 1,
+ "note": "Licences were read from the licence files in the checkout, not from a package registry. languages lists the language keys the labels cover, using the scanner's own key names.",
+ "targets": [
+  {
+   "name": "c-curl",
+   "url": "https://github.com/curl/curl",
+   "commit": "67a14cc752bf6084a694d5a006bf851b34eb8196",
+   "tree": "40b46f46169e721874bd3dcd17f6243e3373b2e9",
+   "licence": "curl",
+   "licence_files": [
+    "COPYING"
+   ],
+   "languages": [
+    "c"
+   ]
+  },
+  {
+   "name": "c-libssh2",
+   "url": "https://github.com/libssh2/libssh2",
+   "commit": "8e93749dc25ebf3db627500078f1c735ac991b56",
+   "tree": "9c2ee99222d77bbaf13559ddab30ca9dd0ec1e3a",
+   "licence": "BSD-3-Clause",
+   "licence_files": [
+    "COPYING"
+   ],
+   "languages": [
+    "c"
+   ]
+  },
+  {
+   "name": "c-openssl",
+   "url": "https://github.com/openssl/openssl",
+   "commit": "6af7a79ae7b7220b31c5f306cc4a982c7ccd549b",
+   "tree": "a05017627e67bd4c052a32452977de81f7c9e8b5",
+   "licence": "Apache-2.0",
+   "licence_files": [
+    "LICENSE.txt"
+   ],
+   "languages": [
+    "c"
+   ]
+  },
+  {
+   "name": "cs-identitymodel",
+   "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+   "commit": "5441bd5b2272182129a4c8cce0faf8771ae5ac3f",
+   "tree": "db214af53269c02637112152d332bed8a7faa456",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE.txt"
+   ],
+   "languages": [
+    "csharp"
+   ]
+  },
+  {
+   "name": "go-age",
+   "url": "https://github.com/FiloSottile/age",
+   "commit": "27282b6f4feedd127d810e21e119d1ca61fcbadb",
+   "tree": "eeb1456938c1ea82da3c9837d48b859b16f936ff",
+   "licence": "BSD-3-Clause",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "go"
+   ]
+  },
+  {
+   "name": "go-stepca",
+   "url": "https://github.com/smallstep/certificates",
+   "commit": "e28eba40c0d70b29d0cb4b2dd9b57e90d42bdaee",
+   "tree": "103d8276eb7d78685b4d478f1542f72af8663422",
+   "licence": "Apache-2.0",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "go"
+   ]
+  },
+  {
+   "name": "java-shiro",
+   "url": "https://github.com/apache/shiro",
+   "commit": "63f6cbf563bd36d2c35e655e699a5952e3c0c5e1",
+   "tree": "b722411d682f0cef79c4ad5d30cef073b2e11ef4",
+   "licence": "Apache-2.0",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "java"
+   ]
+  },
+  {
+   "name": "java-springsec",
+   "url": "https://github.com/spring-projects/spring-security",
+   "commit": "c09e55a6924e876aafd0c8802a9503da303f0fcb",
+   "tree": "5439e734f221c5c7e87bfe45e51c4ebf45628a88",
+   "licence": "Apache-2.0",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "java"
+   ]
+  },
+  {
+   "name": "js-jsonwebtoken",
+   "url": "https://github.com/auth0/node-jsonwebtoken",
+   "commit": "b924272f29192e12926b5414546f7c5bfcc9579d",
+   "tree": "c0137d8761b0ca90dc3da8a2c668ddca4da02bf2",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "js"
+   ]
+  },
+  {
+   "name": "js-openpgpjs",
+   "url": "https://github.com/openpgpjs/openpgpjs",
+   "commit": "09cf5048d6c88b09b2a0a83cc6e4801d2d210d4c",
+   "tree": "93530a3554d219e2c0c987f8b3a8ceea118399b6",
+   "licence": "LGPL-3.0-or-later",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "js"
+   ]
+  },
+  {
+   "name": "php-laravel",
+   "url": "https://github.com/laravel/framework",
+   "commit": "fbe077b11cb7cfbd2b0384c15037ce8bf745ed67",
+   "tree": "ee6b5165ae3af296f618b9ef4735753fd9124c34",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE.md"
+   ],
+   "languages": [
+    "php"
+   ]
+  },
+  {
+   "name": "php-phpseclib",
+   "url": "https://github.com/phpseclib/phpseclib",
+   "commit": "9c7707c5da721ae17044ffb5edf9d22d4f034fd7",
+   "tree": "287017b2f14ec9c44f4f4a449ace92193050752d",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "php"
+   ]
+  },
+  {
+   "name": "py-borg",
+   "url": "https://github.com/borgbackup/borg",
+   "commit": "16a9a2536b797b006bd49a97b34284f58ee7522f",
+   "tree": "078620132b7d60d941f7aab1c58b5e203a3b28b8",
+   "licence": "BSD-3-Clause",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "python",
+    "c"
+   ]
+  },
+  {
+   "name": "py-certbot",
+   "url": "https://github.com/certbot/certbot",
+   "commit": "8ed2492b2d0957019e805ba392f491ab2a690d10",
+   "tree": "820a93f701b6260ad7f9e1422aaec0cf716c6529",
+   "licence": "Apache-2.0",
+   "licence_files": [
+    "LICENSE.txt"
+   ],
+   "languages": [
+    "python"
+   ]
+  },
+  {
+   "name": "py-django",
+   "url": "https://github.com/django/django",
+   "commit": "bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5",
+   "tree": "120c14078a6c80017d8704945426edfb28198430",
+   "licence": "BSD-3-Clause",
+   "licence_files": [
+    "LICENSE",
+    "LICENSE.python"
+   ],
+   "languages": [
+    "python"
+   ]
+  },
+  {
+   "name": "py-paramiko",
+   "url": "https://github.com/paramiko/paramiko",
+   "commit": "e93073265bd7d3347ccf9f04fc1d37708edf5ea2",
+   "tree": "671c34f0b57eaa4649c62faf2c4d330a57c6dac6",
+   "licence": "LGPL-2.1",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "python"
+   ]
+  },
+  {
+   "name": "py-pyjwt",
+   "url": "https://github.com/jpadilla/pyjwt",
+   "commit": "690858164defad7b191b9ed8d760cbca445c6df8",
+   "tree": "9e16d1628f01be8c83d177d533ee99a9ba357090",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "python"
+   ]
+  },
+  {
+   "name": "rb-jwt",
+   "url": "https://github.com/jwt/ruby-jwt",
+   "commit": "ed2fbc49509fe11e8442eac24fe30fd2d9e28ea1",
+   "tree": "4700036436358700e76db39bb043c44526de5a8e",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "ruby"
+   ]
+  },
+  {
+   "name": "rb-netssh",
+   "url": "https://github.com/net-ssh/net-ssh",
+   "commit": "e29826d3add7bc9df5002933936fc3ffdc3cbf9c",
+   "tree": "6ba627d17f828c8829b252e47b515f520eb7bf49",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE.txt"
+   ],
+   "languages": [
+    "ruby"
+   ]
+  },
+  {
+   "name": "rs-rage",
+   "url": "https://github.com/str4d/rage",
+   "commit": "39ca692d9aa5d1b58cde5ac4786115fbf1a884f6",
+   "tree": "7c19cc7f37a4ebe731b3c1baf98be92373f82bb6",
+   "licence": "MIT OR Apache-2.0",
+   "licence_files": [
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+   ],
+   "languages": [
+    "rust"
+   ]
+  },
+  {
+   "name": "rs-rustls",
+   "url": "https://github.com/rustls/rustls",
+   "commit": "2ca1df77470bf62c3ea8232de57baabf5a99e7c1",
+   "tree": "d2f753688a9818cf9cd4d0cae29105525720de1f",
+   "licence": "Apache-2.0 OR ISC OR MIT",
+   "licence_files": [
+    "LICENSE",
+    "LICENSE-APACHE",
+    "LICENSE-ISC",
+    "LICENSE-MIT"
+   ],
+   "languages": [
+    "rust"
+   ]
+  },
+  {
+   "name": "swift-cryptoswift",
+   "url": "https://github.com/krzyzanowskim/CryptoSwift",
+   "commit": "c7987723fe4452dec9ad9e46ff3283d661f1ea4e",
+   "tree": "25d7d3b04f792356b23fd71772ae994641f020ea",
+   "licence": "LicenseRef-CryptoSwift (zlib-style with an attribution clause)",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "swift"
+   ]
+  },
+  {
+   "name": "swift-jwtkit",
+   "url": "https://github.com/vapor/jwt-kit",
+   "commit": "5abd1384b43fbc07b337a31ab361c25c5f933294",
+   "tree": "8eb8bc7e9f8806553df7dcfa454db5c906ff86f1",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE"
+   ],
+   "languages": [
+    "swift"
+   ]
+  },
+  {
+   "name": "ts-jose",
+   "url": "https://github.com/panva/jose",
+   "commit": "58bb92ae61193d83eb6cb7dc4a538b435d9eb822",
+   "tree": "9acb88595deb2d7d5206b6af1ae8b3673d0765cd",
+   "licence": "MIT",
+   "licence_files": [
+    "LICENSE.md"
+   ],
+   "languages": [
+    "js"
+   ]
+  }
+ ]
+}

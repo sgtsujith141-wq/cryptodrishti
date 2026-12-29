@@ -1,0 +1,10 @@
+{"schema": 1, "project": "py-borg", "commit": "16a9a2536b797b006bd49a97b34284f58ee7522f", "findings": [
+  {"file": "src/borg/cockpit/widgets.py", "line": 189, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "662e2e6d4ca1787c38addcc0ee851e0076e1f7365f986c037fa10720feb3df66"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 219, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "9d60e69740040b29a076b6671477b71ede3b2d8c4c1c05619e25833f923a38a6"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 220, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "0c5811c25cc762b7ce70ce485faa3c77b9783f51db134100adc4617ca21ff54f"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 224, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "7dfcc094d10a98e8347e7855e5236e0a482501e15361affb0b51273b450acb9a"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 302, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "662e2e6d4ca1787c38addcc0ee851e0076e1f7365f986c037fa10720feb3df66"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 353, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "8a3faaca4c6dda1655efddc607af3b6beef380b5b2de074b9f97033dcafca448"},
+  {"file": "src/borg/cockpit/widgets.py", "line": 354, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "ad425ed7a1cc60bcc0c46c1eb08269fcab635526fc8ec4d0d57b17faa2fa2dc7"},
+  {"file": "src/borg/storelocking.py", "line": 600, "algorithm": "weak-rng", "purpose": "randomness", "verdict": "true", "why": "not-security", "line_sha256": "6b455e10ab6a17ac1a335d7971e79f90efd93ecc253e63739e4e1f517fdb4223"}
+]}

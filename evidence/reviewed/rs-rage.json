@@ -1,0 +1,19 @@
+{"schema": 1, "project": "rs-rage", "commit": "39ca692d9aa5d1b58cde5ac4786115fbf1a884f6", "findings": [
+  {"file": "age/src/native/pq.rs", "line": 174, "algorithm": "x25519", "purpose": "key-establishment", "verdict": "true", "line_sha256": "b3723bac31f6a5d91d9724a48adcf30111d9d753b9e59e97a795c358373d0295"},
+  {"file": "age/src/native/pq.rs", "line": 177, "algorithm": "x25519", "purpose": "key-establishment", "verdict": "true", "line_sha256": "7cf455dca060492a5ad22e68a13d310fcc9c51a5a8a3726da11e66def12f6ee7"},
+  {"file": "age/src/native/tag.rs", "line": 216, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "why": "test-code", "line_sha256": "7db0db20a416ddb64c513c74e0581635bfd1d4fadc9fcecb06cd1d8486a5753b"},
+  {"file": "age/src/native/tagged_tests.rs", "line": 116, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "why": "test-code", "line_sha256": "db30bec36ec21fd94e600c8c577682969e54fc179c1aa9643530b40f1480c723"},
+  {"file": "age/src/native/tagged_tests.rs", "line": 118, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "why": "test-code", "line_sha256": "1388af0c2e37c9724b65b1174329c8152e9a9ddb1c94a535bd625a75822d791e"},
+  {"file": "age/src/native/tagpq.rs", "line": 185, "algorithm": "sha256", "purpose": "hashing", "verdict": "true", "why": "test-code", "line_sha256": "c9f33a674eaa00a61c2e604b8d0e785973284bc765d65e5de5a1c0ef3ef669d8"},
+  {"file": "age/src/native/x25519.rs", "line": 25, "algorithm": "x25519", "purpose": "key-establishment", "verdict": "true", "why": "import-line", "line_sha256": "1c9272b9540f668e3508e430cd94e5a810cc0679d60dd6a2681a1cb3c98ea181"},
+  {"file": "age/src/ssh/identity.rs", "line": 338, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "d8b0d30d98a16dfedb5f7ea31b9b16281c53b698fa5f9b149d038e8aa7a286e4"},
+  {"file": "age/src/ssh/identity.rs", "line": 371, "algorithm": "unknown", "purpose": "unknown", "verdict": "false", "why": "not-a-use", "line_sha256": "d4ec4be47fd511a8e6098d2eb62b9fb976716ff15c80adea53148d6884db92d1"},
+  {"file": "age/src/ssh/identity.rs", "line": 403, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "7a385916d9ec65fd3a69094e6ccc8db56535abaebf4106e175be0f947228efc4"},
+  {"file": "age/src/ssh/identity.rs", "line": 435, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 445, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 456, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 467, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 478, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 489, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "57701e61c6873ef8643818c95410272525cac5545e97e1ced0581c5e06bf067d"},
+  {"file": "age/src/ssh/identity.rs", "line": 501, "algorithm": "unknown", "purpose": "unknown", "verdict": "unresolved", "why": "test-code", "line_sha256": "5be1de5ed0fad5be556c51ce896f0b987272698e0bc615e85a81cd565c3ee02f"}
+]}
