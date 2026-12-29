@@ -30,7 +30,7 @@ cryptodrishti = "app.cli:_entry"
 # The import package is `app`, kept for compatibility with run.py, the tests
 # and existing documentation. A rename is deferred (FEATURE_STATUS.md).
 packages = ["app", "app.engine", "app.knowledge", "app.knowledge.rules",
-            "app.scanners", "app.schemas.cyclonedx"]
+            "app.scanners", "app.schemas.cyclonedx", "app.web"]
 
 [tool.setuptools.package-data]
 app = ["web/*", "schemas/cyclonedx/*"]

@@ -6,6 +6,7 @@ import re
 from typing import Callable, Optional
 
 from ...models import ASSET_MATERIAL, ASSURANCE_OBSERVED
+from .. import algorithms as K
 from .. import purposes as P
 from .base import SourceRule as R
 from .resolvers import _ASYMMETRIC_KEYS, _norm_alg
@@ -48,11 +49,15 @@ def _enclosing_call(before: str) -> Optional[tuple[str, str]]:
     return None
 
 
-def _first_known(name: str) -> str:
-    """``OpenSSL::Cipher::AES`` -> ``aes``; the last part that names one wins."""
+def _block_cipher(name: str) -> str:
+    """``OpenSSL::Cipher::AES`` -> ``aes``; the last part that names one wins.
+
+    Only a block cipher has modes: the BCRYPT of ``BCRYPT_CHAIN_MODE_ECB`` is
+    a Windows library, not a password hash.
+    """
     for part in reversed(re.split(r"[^A-Za-z0-9_]+", name)):
         alg = _norm_alg(part)
-        if alg != "unknown":
+        if K.get(alg).primitive == K.PRIM_BLOCK_CIPHER:
             return alg
     return "unknown"
 
@@ -89,7 +94,7 @@ def resolve_ecb(m: re.Match) -> dict:
         # `CipherMode.ECB`.
         owner = re.search(r"[\w$\\]*(?:(?:\.|::|->)[\w$\\]*)*$", before).group(0)
         before = before[:len(before) - len(owner)]
-        alg = _first_known(owner)
+        alg = _block_cipher(owner)
     before = before.rstrip()
 
     if after.startswith(("=", "!=")) or _COMPARED.search(before):
@@ -107,14 +112,14 @@ def resolve_ecb(m: re.Match) -> dict:
         elif before.endswith(("(", ",")) and call and call[0] == "(":
             # A bare 'ecb' means nothing outside a call about ciphers: it is
             # also a bank.
-            used = (m.lastgroup != "word" or _first_known(call[1]) != "unknown"
+            used = (m.lastgroup != "word" or _block_cipher(call[1]) != "unknown"
                     or re.search(r"crypt|cipher|mode|static|self", call[1], re.I))
         else:
             used = False
         if not used:
             return drop
         if alg == "unknown" and call and call[0] == "(":
-            alg = _first_known(call[1])
+            alg = _block_cipher(call[1])
     return {"algorithm": alg, "mode": "ecb", "context": m.group(0)[:80]}
 
 

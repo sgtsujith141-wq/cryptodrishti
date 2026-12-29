@@ -72,6 +72,9 @@ def test_ecb_that_is_not_used_is_not_reported(text, name):
     ('name = "AES-256-ECB";', "a.c", "aes-256"),
     ('if ((e = EVP_CIPHER_fetch(ctx, "AES-128-ECB", q)) == NULL)', "a.c", "aes-128"),
     ("c = EVP_aes_128_ecb();", "a.c", "aes-128"),
+    # libssh2 wincng.c:549
+    ("BCryptSetProperty(h, CHAINING, (PBYTE)U(BCRYPT_CHAIN_MODE_ECB), n, 0);", "a.c",
+     "unknown"),
     # CryptoSwift
     ("let aes = try AES(key: k, blockMode: ECB(), padding: .noPadding)", "a.swift", "aes"),
     ("CryptoJS.AES.encrypt(d, k, { mode: CryptoJS.mode.ECB });", "a.js", "unknown"),
