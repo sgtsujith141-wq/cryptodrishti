@@ -6,7 +6,7 @@
   "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
   "libraries": {"cryptography": "51.0.1", "pydantic": "2.14.4", "fastapi": "0.169.1", "jsonschema": "4.26.0"}
  },
- "labels_sha256": "f4f82f72049f134b3ee24d0421b2297a38f65e84455eedb5e44d9d415874413d",
+ "labels_sha256": "b5eb7bdf83d795a08dbcea453c777d4fffffd08077272694d8ab82e351ed2d52",
  "reviewed_sha256": "d78f655599ae22e1753424b1fd85cf83dac5708c200fdee466fd7891ba65d2c5",
  "overall": {
   "all": {
@@ -671,7 +671,7 @@
  "projects": {
   "c-curl": {
    "commit": "67a14cc752bf6084a694d5a006bf851b34eb8196",
-   "seconds": 4.4,
+   "seconds": 4.1,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -1156,7 +1156,7 @@
   },
   "c-openssl": {
    "commit": "6af7a79ae7b7220b31c5f306cc4a982c7ccd549b",
-   "seconds": 10.3,
+   "seconds": 10.5,
    "scan": {
     "state": "PARTIAL",
     "reasons": ["certificate: 74 artefact(s) not inspected \u2014 certificate could not be parsed"],
@@ -2102,7 +2102,7 @@
   },
   "go-age": {
    "commit": "27282b6f4feedd127d810e21e119d1ca61fcbadb",
-   "seconds": 0.1,
+   "seconds": 0.2,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -2290,7 +2290,7 @@
   },
   "go-stepca": {
    "commit": "e28eba40c0d70b29d0cb4b2dd9b57e90d42bdaee",
-   "seconds": 1.2,
+   "seconds": 2.1,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -2482,7 +2482,7 @@
   },
   "java-shiro": {
    "commit": "63f6cbf563bd36d2c35e655e699a5952e3c0c5e1",
-   "seconds": 1.4,
+   "seconds": 2.5,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -2680,7 +2680,7 @@
   },
   "java-springsec": {
    "commit": "c09e55a6924e876aafd0c8802a9503da303f0fcb",
-   "seconds": 6.0,
+   "seconds": 8.1,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -3136,7 +3136,7 @@
   },
   "js-jsonwebtoken": {
    "commit": "b924272f29192e12926b5414546f7c5bfcc9579d",
-   "seconds": 0.0,
+   "seconds": 0.1,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -3279,7 +3279,7 @@
   },
   "js-openpgpjs": {
    "commit": "09cf5048d6c88b09b2a0a83cc6e4801d2d210d4c",
-   "seconds": 0.3,
+   "seconds": 0.7,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -3491,7 +3491,7 @@
   },
   "php-laravel": {
    "commit": "fbe077b11cb7cfbd2b0384c15037ce8bf745ed67",
-   "seconds": 3.4,
+   "seconds": 5.0,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -3691,7 +3691,7 @@
   },
   "php-phpseclib": {
    "commit": "9c7707c5da721ae17044ffb5edf9d22d4f034fd7",
-   "seconds": 0.7,
+   "seconds": 1.0,
    "scan": {
     "state": "PARTIAL",
     "reasons": ["certificate: 9 artefact(s) not inspected \u2014 certificate could not be parsed"],
@@ -3903,7 +3903,7 @@
   },
   "py-borg": {
    "commit": "16a9a2536b797b006bd49a97b34284f58ee7522f",
-   "seconds": 4.9,
+   "seconds": 5.0,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -4210,7 +4210,7 @@
   },
   "py-certbot": {
    "commit": "8ed2492b2d0957019e805ba392f491ab2a690d10",
-   "seconds": 4.0,
+   "seconds": 4.3,
    "scan": {
     "state": "PARTIAL",
     "reasons": ["certificate: 2 artefact(s) not inspected \u2014 certificate could not be parsed"],
@@ -4403,7 +4403,7 @@
   },
   "py-django": {
    "commit": "bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5",
-   "seconds": 46.1,
+   "seconds": 66.1,
    "scan": {
     "state": "COMPLETE",
     "reasons": [],
@@ -6365,5 +6365,5 @@
    ]
   }
  },
- "note": "Base code. The measured checkout is commit a594362 of the working copy; its tree 19f5f9706ad1 is the tree of the owner's commit 97777e9 on main."
+ "note": "Base code. Measured from the working-copy commit a594362, whose tree 19f5f9706ad1 is the tree of the owner's commit 97777e9 on main."
 }
