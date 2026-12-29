@@ -19,7 +19,7 @@ import hashlib
 import re
 import warnings
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from .. import completeness as C
 from .. import config, fspolicy
@@ -104,12 +104,22 @@ def _import_x509():
 
 
 def unread_format(path: Path, root: Path) -> str:
-    """What kind of unreadable cryptographic container this is, or "".
+    """What kind of unreadable cryptographic container this is, or ""."""
+    def head() -> bytes:
+        try:
+            return fspolicy.open_checked(path, root, 4096)
+        except (OSError, fspolicy.PathRefused):
+            return b""
+    return unread_format_named(path.name, head)
 
-    Decided by name. Only the extensions that ordinary text files share are
-    opened, and only for their first bytes.
+
+def unread_format_named(name: str, head: Callable[[], bytes]) -> str:
+    """The same, for a file that may not be on disk.
+
+    Decided by name. Only the extensions that ordinary text files share need
+    content, so ``head`` -- the file's first bytes -- is called for those alone.
     """
-    low = path.name.lower()
+    low = name.lower()
     suffix = Path(low).suffix
     if low in _UNREAD_NAMES:
         return _UNREAD_NAMES[low]
@@ -117,11 +127,8 @@ def unread_format(path: Path, root: Path) -> str:
         return _UNREAD_BY_SUFFIX[suffix]
     if suffix in _SNIFFED:
         marker, label = _SNIFFED[suffix]
-        try:
-            if marker.search(fspolicy.open_checked(path, root, 4096)):
-                return label
-        except (OSError, fspolicy.PathRefused):
-            pass
+        if marker.search(head()):
+            return label
     return ""
 
 

@@ -124,9 +124,10 @@ def resolve_ecb(m: re.Match) -> dict:
 
 
 # What separates the pieces of a key written as several string literals, and
-# the escapes inside them.
+# the escapes inside them; and what starts each line of a comment.
 _LITERAL_JOINTS = re.compile(
-    r"""\\+[nrt]|[\s"'`,;()\[\]\\]+|(?<=["'`\s])[+.&]+(?=["'`\s])""")
+    r"""^[ \t]*(?://+|\#+|\*+)|\\+[nrt]|[\s"'`,;()\[\]\\]+|(?<=["'`\s])[+.&]+(?=["'`\s])""",
+    re.MULTILINE)
 
 # Base64 of a DER SEQUENCE, or of "openssh-key-v1". The shortest private key
 # there is, an Ed25519 one, takes 64 characters.
@@ -144,6 +145,8 @@ def resolve_pem(material_type: str) -> Callable[[re.Match], dict]:
     def _r(m: re.Match) -> dict:
         rest = m.string[m.end():m.end() + 1000].partition("-----")[0]
         body = _LITERAL_JOINTS.sub("", rest)[:300]
+        if "..." in rest:                   # an example with its middle left out
+            return {"skip": True}
         if not (_KEY_BODY.search(body) or _ENCRYPTED_BODY.search(body)):
             return {"skip": True}
         return {"algorithm": "unknown", "context": m.group(0),

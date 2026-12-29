@@ -635,3 +635,34 @@ def test_an_unknown_target_kind_is_rejected_by_the_schema(client, tmp_path):
     response = client.post("/api/scan", json={"path": str(tmp_path),
                                               "target_kind": "kubernetes"})
     assert response.status_code == 422
+
+
+# ==========================================================================
+# What an image scan could not read
+# ==========================================================================
+
+def _image_with(tmp_path, *entries):
+    builder = L.OCIBuilder()
+    builder.add_image([L.tar_bytes(list(entries))], tag="partial:1")
+    return orchestrator.scan_image(builder.write_tar(tmp_path / "partial.tar"))
+
+
+@pytest.mark.parametrize("path, data, said", [
+    ("etc/ssl/java/cacerts", b"\xfe\xed\xfe\xed" + bytes(600), "Java key store"),
+    ("app/broken.py", b"import hashlib\ndef f(:\n    hashlib.md5()\n", "not inspected"),
+    ("app/big.py", b"# x\n" * 600_000, "2 MB limit"),
+])
+@pytest.mark.usefixtures("broad_rules")
+def test_an_image_file_that_was_not_read_makes_the_scan_partial(tmp_path, path, data, said):
+    done = _image_with(tmp_path, (path, data)).stats["completeness"]
+    assert done["state"] == "PARTIAL"
+    assert any(said in r for r in done["reasons"]), done["reasons"]
+
+
+def test_a_program_over_the_size_limit_is_not_passed_over_in_silence(tmp_path, monkeypatch):
+    """An image in the k3s release archive holds one over the real limit."""
+    monkeypatch.setattr(sensor, "_MAX_BINARY_BYTES", 1000)
+    program = L.fake_elf([b"RSA_sign"]) + bytes(5000)
+    done = _image_with(tmp_path, ("usr/bin/server", program)).stats["completeness"]
+    assert done["state"] == "PARTIAL"
+    assert any("program or library over" in r for r in done["reasons"])

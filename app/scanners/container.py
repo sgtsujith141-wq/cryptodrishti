@@ -28,9 +28,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .. import completeness
 from .. import container as C
 from ..container import ArchiveLimits, ArchiveStats, ContainerError, ImageRef
 from ..knowledge import purposes as P
+from ..knowledge import rules_source as rs
 from ..models import (
     ASSET_LIBRARY, ASSURANCE_CAPABILITY, ASSURANCE_DECLARED, ASSURANCE_OBSERVED,
     Evidence, Finding, TECH_CONTAINER,
@@ -128,8 +130,35 @@ def _decorate(findings: list[Finding], image: ImageRef, lf: C.LayerFile,
     return findings
 
 
+def _record_unread(lf: C.LayerFile, name: str, coverage: dict,
+                   languages: dict[str, int]) -> None:
+    """Count what the analysers below will not look at in this file.
+
+    An image is mostly files nobody expects to be read. What matters is a file
+    of a supported kind that was passed over: the main program of a Go image is
+    often larger than the binary limit, and leaving it out in silence would
+    make the image look clean.
+    """
+    size = len(lf.data)
+    lang = rs.language_for(name)
+    if size > _MAX_TEXT_BYTES and (lang or deps.manifest_kind(name)
+                                   or configs.config_kind(name)):
+        completeness.count(coverage, "not_inspected",
+                           f"text file over the {_MAX_TEXT_BYTES // 1_000_000} MB limit")
+    elif lang and lf.data.strip():
+        languages[lang] = languages.get(lang, 0) + 1
+    if size > _MAX_BINARY_BYTES and binary.file_kind(lf.data[:8], Path(name)):
+        completeness.count(coverage, "not_inspected",
+                           f"program or library over the "
+                           f"{_MAX_BINARY_BYTES // 1_000_000} MB limit")
+    label = certs.unread_format_named(name, lambda: lf.data[:4096])
+    if label:
+        completeness.count(coverage, "not_inspected", f"{label}, a format no sensor reads")
+
+
 def _analyse_file(lf: C.LayerFile, image: ImageRef, archive_path: Path,
-                  cert_mods) -> list[Finding]:
+                  cert_mods, problems: Optional[list] = None,
+                  deadline: Optional[float] = None) -> list[Finding]:
     """Route one layer file to whichever existing analyser handles it."""
     name = posixpath.basename(lf.path)
     out: list[Finding] = []
@@ -151,7 +180,7 @@ def _analyse_file(lf: C.LayerFile, image: ImageRef, archive_path: Path,
     # -- source present in the image: used ----------------------------------
     if len(lf.data) <= _MAX_TEXT_BYTES:
         text = lf.data.decode("utf-8", "ignore")
-        found = source.analyse_text(text, lf.path, name)
+        found = source.analyse_text(text, lf.path, name, problems, deadline)
         if found:
             out += _decorate(found, image, lf, archive_path, "source-analysis", "source")
 
@@ -269,6 +298,9 @@ def scan(archive_path: str | Path, image: str = "",
         cert_mods = certs._import_x509()
         findings: list[Finding] = _metadata_findings(config, selected, path)
 
+        coverage = completeness.new_coverage()
+        languages: dict[str, int] = {}
+        problems: list[str] = []
         read = skipped = 0
         for lf in files:
             if limits.expired():
@@ -279,11 +311,16 @@ def scan(archive_path: str | Path, image: str = "",
                 skipped += 1
                 continue
             read += 1
+            _record_unread(lf, posixpath.basename(lf.path), coverage, languages)
             try:
-                findings.extend(_analyse_file(lf, selected, path, cert_mods))
+                findings.extend(_analyse_file(lf, selected, path, cert_mods,
+                                              problems, limits.deadline))
             except Exception as exc:                 # one bad file, not a dead scan
                 archive.stats.refuse(
                     f"analysis failed ({type(exc).__name__})", lf.path)
+
+        for problem in problems:
+            completeness.count(coverage, "not_inspected", problem.partition(": ")[0])
 
         effective = sum(1 for f in findings
                         if (f.extra.get("container") or {}).get("effective", True))
@@ -301,6 +338,10 @@ def scan(archive_path: str | Path, image: str = "",
             "container_findings_effective": effective,
             "container_findings_historical": len(findings) - effective,
             "container_archive_stats": archive.stats.to_dict(),
+            "coverage": {SCANNER: coverage},
+            "languages": languages,
+            "language_depth": {lang: rs.LANGUAGE_DEPTH.get(lang, "generic")
+                               for lang in languages},
         }
         if archive.stats.truncated:
             stats["container_incomplete"] = (

@@ -208,3 +208,33 @@ def test_every_rule_with_a_literal_set_matches_only_text_that_has_one():
             assert not rule._literals or any(w in m.group(0) for w in rule._literals)
             checked += 1
     assert checked > 50
+
+
+# -- private keys in comments --------------------------------------------------
+
+@pytest.mark.parametrize("name, lead", [
+    ("a.c", "// "), ("a.go", "// "), ("a.py", "# "), ("a.rb", "# "), ("a.java", " * "),
+])
+def test_a_private_key_pasted_into_a_comment_is_still_reported(name, lead):
+    """Code in a comment does not run. A key in a comment has leaked anyway."""
+    body = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
+            "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu"]
+    lines = [lead + x for x in (_BEGIN, *body, _END)]
+    if name.endswith(".java"):
+        lines = ["/*", *lines, " */"]
+    text = "\n".join(lines) + "\n"
+    assert [f.evidence[0].line for f in _found(text, name, "any.private.key")] == [
+        2 if name.endswith(".java") else 1]
+
+
+def test_a_comment_that_only_mentions_the_key_header_is_not_a_key():
+    text = f"// expects {_BEGIN} followed by base64 and {_END}\nint x;\n"
+    assert not _found(text, "a.c", "any.private.key")
+
+
+def test_a_key_with_its_middle_left_out_is_not_a_key():
+    # jwt-kit Sources/JWTKit/RSA/RSA.swift:234
+    text = (f"/// {_BEGIN}\n"
+            "/// MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC0cOtPjzABybjzm3fCg1aCYwnx\n"
+            f"/// ...\n/// aX4rbSL49Z3dAQn8vQIDAQAB\n/// {_END}\n")
+    assert not _found(text, "a.swift", "any.private.key")

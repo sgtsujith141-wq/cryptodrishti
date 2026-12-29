@@ -506,7 +506,9 @@ def _scan_patterns(src: SourceText, rel: str, seen: dict[int, set],
             line_no = src.line_of(m.start())
             if line_no in seen and "*" not in rule.languages:
                 continue
-            if src.in_comment(m.start()):
+            # Code in a comment does not run, but a private key pasted into one
+            # has leaked all the same.
+            if rule.id != "any.private.key.inline" and src.in_comment(m.start()):
                 continue
             try:
                 res = rule.resolve(m)

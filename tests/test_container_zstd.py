@@ -24,6 +24,7 @@ def _zstd(raw: bytes) -> bytes:
     return zstandard.ZstdCompressor(level=3).compress(raw)
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_zstd_layer_is_decoded_and_scanned(tmp_path):
     archive = _image(tmp_path, _zstd(L.tar_bytes([("app/main.py", CODE)])))
     findings, stats = sensor.scan(archive)
