@@ -489,16 +489,24 @@ def _scan_python_ast(src: SourceText, tree: ast.AST, rel: str,
 # Pattern pass
 # --------------------------------------------------------------------------
 
-def _scan_patterns(src: SourceText, rel: str, skip_lines: set[int],
+def _scan_patterns(src: SourceText, rel: str, seen: dict[int, set],
                    out: list[Finding], budget: _Budget,
                    problems: Optional[list] = None) -> None:
     """Append findings to ``out``, so that those made before the budget ran
-    out survive."""
+    out survive.
+
+    ``seen`` maps each line the AST pass reported to the cipher modes it named
+    there. The language's own rules have nothing to add on such a line; the
+    rules common to all languages look for other things -- a key, a secret, ECB
+    -- and are only silenced by the same mode.
+    """
     for rule in rs.rules_for(src.lang):
         budget.check()
-        for m in _within(budget, rule.compiled().finditer(src.text)):
+        for m in _within(budget, rule.matches(src.text)):
             line_no = src.line_of(m.start())
-            if line_no in skip_lines or src.in_comment(m.start()):
+            if line_no in seen and "*" not in rule.languages:
+                continue
+            if src.in_comment(m.start()):
                 continue
             try:
                 res = rule.resolve(m)
@@ -511,6 +519,8 @@ def _scan_patterns(src: SourceText, rel: str, skip_lines: set[int],
                 continue
             if res.get("skip"):
                 continue           # the resolver judged the match not a finding
+            if res.get("mode") and res["mode"] in seen.get(line_no, ()):
+                continue
             alg = res.get("algorithm") or "unknown"
 
             # Purpose resolution order, most specific first:
@@ -575,7 +585,7 @@ def analyse_text(text: str, rel: str, filename: str = "",
     try:
         budget.check()
         src = SourceText(text, lang)
-        skip: set[int] = set()
+        seen: dict[int, set] = {}
         if lang == "python":
             tree = _parse_python(src)
             if tree is None:
@@ -583,8 +593,9 @@ def analyse_text(text: str, rel: str, filename: str = "",
             else:
                 src.docstrings = lambda: _docstrings(tree, budget)
                 _scan_python_ast(src, tree, rel, findings, budget)
-                skip = {e.line for f in findings for e in f.evidence if e.line}
-        _scan_patterns(src, rel, skip, findings, budget, problems)
+                for f in findings:
+                    seen.setdefault(f.evidence[0].line, set()).add(f.mode)
+        _scan_patterns(src, rel, seen, findings, budget, problems)
     except _CutShort as stop:
         problems.append(f"{stop}: {rel}")
     return findings
