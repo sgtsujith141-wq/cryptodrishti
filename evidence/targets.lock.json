@@ -124,7 +124,7 @@
    "url": "https://github.com/openpgpjs/openpgpjs",
    "commit": "09cf5048d6c88b09b2a0a83cc6e4801d2d210d4c",
    "tree": "93530a3554d219e2c0c987f8b3a8ceea118399b6",
-   "licence": "LGPL-3.0",
+   "licence": "LGPL-3.0-or-later",
    "licence_files": [
     "LICENSE"
    ],
