@@ -155,7 +155,7 @@ _PY_CURVES = {
 
 _PY_SSL_PROTO = {
     "PROTOCOL_TLSv1": "tls1.0", "PROTOCOL_TLSv1_1": "tls1.1",
-    "PROTOCOL_TLSv1_2": "tls1.2", "PROTOCOL_SSLv3": "tls1.0",
+    "PROTOCOL_TLSv1_2": "tls1.2", "PROTOCOL_SSLv3": "ssl3.0",
     "PROTOCOL_SSLv23": "tls1.2",
 }
 
@@ -212,7 +212,7 @@ _PY_HASHES = {
     "SHA3_384": "sha3-384", "SHA3_512": "sha3-512",
     "SHAKE128": "shake128", "SHAKE256": "shake256",
     "BLAKE2b": "blake2b", "BLAKE2s": "blake2s",
-    "SM3": "unknown",
+    "SM3": "sm3",
 }
 
 # hashlib function names, which use a different spelling from the hazmat
