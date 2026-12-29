@@ -19,11 +19,17 @@ The three states
     At least one requested, supported artefact was skipped, truncated,
     refused or failed: a sensor raised, the deadline or a budget was reached,
     a file was too large or unreadable, an endpoint did not answer, an archive
-    member was refused. Absence of a finding is not evidence of absence.
+    member was refused, a key store is in a format no sensor reads, or source
+    was read with rules that cover only part of its language's cryptographic
+    APIs. Absence of a finding is not evidence of absence.
 
 ``FAILED``
     No requested sensor or endpoint produced a usable result. There is no
-    inventory to read.
+    inventory to read. A target with nothing in it that any requested sensor
+    reads -- an empty directory, a single text file, a folder of images -- is
+    FAILED and not an empty COMPLETE: "no cryptography found" would be a
+    statement about files nobody looked at. ``nothing_inspected`` is set on
+    the block so a surface can word it as a target problem, not a crash.
 
 Exclusions are different from incompleteness. A file with no supported
 extension, a directory in the skip list, or a credential store the policy
@@ -49,9 +55,12 @@ MEANING = {
                "cryptography in the organisation, or even in this target, was "
                "found."),
     PARTIAL: ("At least one requested, supported artefact was skipped, "
-              "truncated, refused or failed. Findings are real, but absence of "
+              "truncated, refused, failed, or read with rules that cover only "
+              "part of what it could contain. Findings are real, but absence of "
               "a finding is not evidence of absence."),
-    FAILED: "No requested sensor or endpoint produced a usable result.",
+    FAILED: ("No requested sensor or endpoint produced a usable result. There is "
+             "no inventory to read, and nothing here says the target is free of "
+             "cryptography."),
 }
 
 # Filesystem-policy skip reasons that are exclusions by design rather than
@@ -68,18 +77,81 @@ EXCLUSION_REASONS = frozenset({
 })
 
 
-def new_coverage() -> dict[str, dict[str, int]]:
+def new_coverage() -> dict[str, dict]:
     """A per-sensor coverage record. Sensors count into it as they walk."""
     return {"not_inspected": {}, "excluded": {}}
 
 
-def count(cov: dict[str, dict[str, int]] | None, kind: str, reason: str,
-          n: int = 1) -> None:
+# Paths named beside a reason. Enough to go and look, few enough to read.
+MAX_EXAMPLES = 3
+
+
+def count(cov: dict[str, dict] | None, kind: str, reason: str,
+          n: int = 1, example: str = "") -> None:
     """Add to a coverage record; tolerate ``None`` so callers need no guard."""
     if cov is None:
         return
     bucket = cov.setdefault(kind, {})
     bucket[reason] = bucket.get(reason, 0) + n
+    if example:
+        named = cov.setdefault("examples", {}).setdefault(reason, [])
+        if len(named) < MAX_EXAMPLES:
+            named.append(example)
+
+
+# What each filesystem sensor counts as an artefact it opened.
+_INSPECTED = {
+    "source": "files_scanned",
+    "dependency": "manifests_scanned",
+    "certificate": "certificate_files_scanned",
+    "config": "config_files_scanned",
+    "binary": "binaries_scanned",
+}
+
+_LANGUAGE_NAMES = {
+    "c": "C/C++/Objective-C", "csharp": "C#", "go": "Go", "java": "Java/JVM",
+    "js": "JavaScript/TypeScript", "php": "PHP", "python": "Python",
+    "ruby": "Ruby", "rust": "Rust", "swift": "Swift",
+}
+
+_DEPTH_WORDING = (
+    ("limited", "read with limited rules; uses of cryptography may be missed"),
+    ("generic", "read with language-independent rules only; most uses of "
+                "cryptography in them would be missed"),
+)
+
+
+def _nothing_inspected(stats: dict[str, Any], requested: list[str]) -> str:
+    """Why a filesystem scan opened no artefact at all, or "" if it did."""
+    counters = [_INSPECTED[s] for s in requested if s in _INSPECTED]
+    counters = [c for c in counters if c in stats]
+    if not counters or any(stats[c] for c in counters):
+        return ""
+    if any(cov.get("not_inspected") for cov in (stats.get("coverage") or {}).values()):
+        return ("nothing was inspected: every file of a supported kind was "
+                "skipped or is in a format no sensor reads")
+    if stats.get("single_file"):
+        return (f"nothing was inspected: {stats['single_file']} is not a kind of "
+                f"file the requested sensors read")
+    if not (stats.get("filesystem_policy") or {}).get("entries_visited"):
+        return "nothing was inspected: the target contains no files"
+    return ("nothing was inspected: the target contains no file of a kind the "
+            "requested sensors read")
+
+
+def _language_reasons(stats: dict[str, Any]) -> list[str]:
+    """One line per depth, however many languages share it."""
+    depth = stats.get("language_depth") or {}
+    files = stats.get("languages") or {}
+    reasons = []
+    for level, wording in _DEPTH_WORDING:
+        named = [(files[lang], _LANGUAGE_NAMES.get(lang, lang))
+                 for lang in files if files[lang] and depth.get(lang) == level]
+        if named:
+            named.sort(key=lambda x: (-x[0], x[1]))
+            listed = ", ".join(f"{n:,} {name}" for n, name in named)
+            reasons.append(f"source: {listed} file(s) {wording}")
+    return reasons
 
 
 def assess(stats: dict[str, Any], requested: Iterable[str]) -> dict[str, Any]:
@@ -92,6 +164,10 @@ def assess(stats: dict[str, Any], requested: Iterable[str]) -> dict[str, Any]:
     requested = list(requested)
     reasons: list[str] = []
     exclusions: dict[str, int] = {}
+
+    nothing = _nothing_inspected(stats, requested)
+    if nothing:
+        reasons.append(nothing)
 
     errors = stats.get("sensor_errors") or {}
     for name, message in errors.items():
@@ -114,12 +190,19 @@ def assess(stats: dict[str, Any], requested: Iterable[str]) -> dict[str, Any]:
     for sensor, cov in sorted((stats.get("coverage") or {}).items()):
         for reason, count in sorted((cov.get("not_inspected") or {}).items()):
             if count:
-                reasons.append(f"{sensor}: {count} artefact(s) not inspected — {reason}")
+                named = (cov.get("examples") or {}).get(reason) or []
+                more = f" (e.g. {'; '.join(named)})" if named else ""
+                reasons.append(f"{sensor}: {count} artefact(s) not inspected — "
+                               f"{reason}{more}")
         for reason, count in (cov.get("excluded") or {}).items():
             if count:
                 exclusions[f"{sensor}: {reason}"] = count
 
+    reasons.extend(_language_reasons(stats))
+
     fs = stats.get("filesystem_policy") or {}
+    for name, count in (fs.get("directories_skipped") or {}).items():
+        exclusions[f"directory skipped by name: {name}"] = count
     if fs.get("incomplete"):
         reasons.append(str(fs["incomplete"]))
     for reason, count in (fs.get("skipped") or {}).items():
@@ -150,7 +233,8 @@ def assess(stats: dict[str, Any], requested: Iterable[str]) -> dict[str, Any]:
 
     ran = set(stats.get("sensors_run") or [])
     usable = [s for s in requested if s in ran]
-    if requested and not usable:
+    probed = "network" in usable and stats.get("endpoints_probed")
+    if (requested and not usable) or (nothing and not probed):
         state = FAILED
     elif reasons:
         state = PARTIAL
@@ -167,6 +251,7 @@ def assess(stats: dict[str, Any], requested: Iterable[str]) -> dict[str, Any]:
         "meaning": MEANING[state],
         "reasons": unique,
         "exclusions": exclusions,
+        "nothing_inspected": bool(nothing),
         "requested": requested,
         "completed": usable,
     }

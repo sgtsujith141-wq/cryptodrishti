@@ -281,6 +281,7 @@ def test_local_directory_with_endpoint_is_also_an_association(fake_endpoint, tmp
     assert result.stats["endpoint_association"]["basis"] == "operator-asserted"
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_local_scan_without_endpoints_opens_no_socket(tmp_path, monkeypatch):
     """Offline operation of the existing modes is preserved."""
     def refuse(*a, **k):

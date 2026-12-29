@@ -120,11 +120,24 @@ class Evidence:
     # so a detector that forgets to set it under-claims rather than over-claims.
     assurance: str = ASSURANCE_CAPABILITY
     # A content identity for the artefact this evidence is attached to, when
-    # the detector holds one -- for a certificate, the SHA-256 of its subject
-    # public key info. It is what lets a key file in a repository and the key
-    # a live endpoint served be recognised as the same key without assuming
-    # that the repository is what the endpoint runs.
+    # the detector holds one, prefixed with what was hashed:
+    # ``spki-sha256:`` a certificate's subject public key info, ``cert-sha256:``
+    # the whole certificate, ``key-sha256:`` an encoded private key block.
+    # The first is what lets a key file in a repository and the key a live
+    # endpoint served be recognised as the same key without assuming that the
+    # repository is what the endpoint runs.
     artefact: str = ""
+
+    @property
+    def site(self) -> tuple:
+        """What makes two evidence items the same sighting.
+
+        ``artefact`` is part of it because a PEM bundle is one location with
+        many certificates in it: without it, 115 certificates in one file
+        signed the same way counted as a single sighting and the rest were
+        dropped.
+        """
+        return (self.location, self.line, self.symbol, self.artefact)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -201,7 +214,11 @@ class Finding:
         return self.assurance in (ASSURANCE_USED, ASSURANCE_OBSERVED)
 
     def fingerprint(self) -> str:
-        """Stable id, so the same artefact merges across detectors and scans."""
+        """Provisional id for a hit that has not been normalised.
+
+        ``engine.normalize`` replaces it with an id derived from the asset's
+        identity, which does not depend on which hit arrived first.
+        """
         first = self.evidence[0] if self.evidence else None
         basis = "|".join(str(x) for x in (
             self.algorithm, self.asset_type, self.rule_id, self.purpose,
@@ -218,13 +235,16 @@ class Finding:
     def primary_location(self) -> str:
         return self.evidence[0].location if self.evidence else ""
 
+    def absorb_evidence(self, evidence: list[Evidence], seen: set[tuple]) -> None:
+        """Append sightings not already in ``seen``, and record them there."""
+        for e in evidence:
+            if e.site not in seen:
+                self.evidence.append(e)
+                seen.add(e.site)
+
     def merge(self, other: "Finding") -> None:
         """Absorb another finding for the same artefact."""
-        seen = {(e.location, e.line, e.symbol) for e in self.evidence}
-        for e in other.evidence:
-            if (e.location, e.line, e.symbol) not in seen:
-                self.evidence.append(e)
-                seen.add((e.location, e.line, e.symbol))
+        self.absorb_evidence(other.evidence, {e.site for e in self.evidence})
         self.confidence = max(self.confidence, other.confidence)
         # Prefer a resolved parameter over an unresolved one.
         self.key_size = self.key_size or other.key_size

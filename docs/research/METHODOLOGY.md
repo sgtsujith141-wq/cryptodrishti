@@ -39,13 +39,21 @@ migration target.
 
 ## 3. Identity and normalisation
 
-Hits are merged into one asset when their `group_key` agrees: algorithm,
-asset type, key size, mode, padding, purpose, container state (effective or
-historical) and, for network conclusions, the endpoint. The persistent
-identity used for operator overrides is `asset_key` v2: a hash of algorithm,
-asset type, purpose, sensor, primary location, key size, mode, padding and
-container state. Overrides saved under v1 still apply where the v1 key is
-unique among the findings.
+Hits are sorted by a total order and merged into one asset when their
+`group_key` agrees: algorithm, asset type, key size, mode, padding, purpose,
+sensor, assurance, container state (effective or historical), the endpoint for
+network conclusions, and `identity`. The identity is the SHA-256 of the whole
+certificate for a certificate, the SHA-256 of the encoded block for a private
+key, file and variable name for a hard-coded secret, name and version for a
+library, and the rule id for an algorithm no detector resolved. It is empty for
+a resolved algorithm, whose call sites are one asset. Finding ids are a digest
+of the same key, so they do not depend on file or thread order.
+
+The persistent identity used for operator overrides is `asset_key` v3: the
+group key plus the primary location, except for certificates and private keys
+identified by content. An override saved under v1 or v2 applies when the row it
+was set on is exactly one asset today. Where that row is now several assets it
+is kept, applied to none of them, and listed in `overrides_unresolved`.
 
 ## 4. Risk score
 

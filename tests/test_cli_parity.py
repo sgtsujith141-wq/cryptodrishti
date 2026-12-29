@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from app import cli, orchestrator
 
 
@@ -16,6 +18,7 @@ def _tree(tmp_path):
     return tmp_path
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_cli_and_orchestrator_produce_the_same_inventory(tmp_path):
     root = _tree(tmp_path / "t") if (tmp_path / "t").mkdir() is None else None
     out = tmp_path / "cbom.json"

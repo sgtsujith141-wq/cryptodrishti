@@ -20,11 +20,11 @@ is a ``RiskInput`` with a ``provenance``:
 * ``default``   — a configured fallback nobody has looked at yet.
 
 **Override identity.** An override has to survive a rescan, and a rescan
-renumbers lines. ``Finding.id`` is a hash that includes the line number, so
-keying overrides on it would lose them the moment anyone edited the file above
-the call site. ``asset_key`` deliberately excludes line numbers and rule ids,
-and deliberately includes location, scanner and purpose, so that two unrelated
-AES call sites in different files never share an override.
+renumbers lines. ``asset_key`` deliberately excludes line numbers. It includes
+location, scanner and purpose, so that unrelated AES call sites in two
+projects never share an override -- except for a certificate or a private key,
+which is identified by its own content and is the same asset wherever the file
+moves.
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ _LINE_SUFFIX = re.compile(r":\d+$")
 
 # Version of the identity below. Stored with every override saved from now on
 # (app/store.py, schema v2) so a future change can migrate rather than orphan.
-ASSET_KEY_VERSION = 2
+ASSET_KEY_VERSION = 3
 
 
 def _container_state(finding) -> str:
@@ -152,89 +152,162 @@ def _container_state(finding) -> str:
     return "effective" if eff is True else ("historical" if eff is False else "unknown")
 
 
-def legacy_asset_key(finding) -> str:
-    """Version 1 identity: algorithm, asset type, purpose, scanner, location.
+# --------------------------------------------------------------------------
+# Versions 1 and 2, kept only to find overrides saved under them
+#
+# Both described rows of an older grouping, in which every certificate with
+# the same key type shared one row. To know what such an override was set on,
+# the old grouping is replayed over today's findings: the rows it would have
+# produced, and the key each would have had. Everything below is frozen --
+# it reproduces the past and must not follow later changes to normalisation.
+# --------------------------------------------------------------------------
 
-    Kept only to find overrides saved before version 2. It collides for two
-    rows that differ only in key size, mode, padding or container state (for
-    example AES-128-CBC and AES-256-GCM at the same location), which is why it
-    was replaced.
-    """
-    location = _LINE_SUFFIX.sub("", finding.primary_location or "")
-    basis = "|".join((
-        finding.algorithm or "",
-        finding.asset_type or "",
-        getattr(finding, "purpose", "") or "",
-        finding.scanner or "",
-        location,
-    ))
-    return hashlib.sha256(basis.encode()).hexdigest()[:20]
+_V2_TEST_PATH = re.compile(
+    r"(^|/)(tests?|testing|testdata|test-data|fixtures?|spec|specs|examples?|"
+    r"sample|samples|demo|demos|benchmarks?|docs?)(/|$)"
+    r"|(^|/)test_[^/]*$"
+    r"|_test\.(go|py|java|c|cc|cpp|js|ts)$"
+    r"|\.(test|spec)\.(js|ts|jsx|tsx)$",
+    re.IGNORECASE,
+)
+_V2_VENDORED_PATH = re.compile(
+    r"(^|/)(vendor|third_party|thirdparty|external|node_modules|deps)(/|$)",
+    re.IGNORECASE,
+)
+_V2_ENDPOINT_RULES = frozenset({"net.pqgroup", "net.unreachable", "net.ciphersuite"})
+
+
+def _v2_location_order(location: str) -> tuple[int, str]:
+    loc = location.replace("\\", "/")
+    rank = 2 if _V2_TEST_PATH.search(loc) else 1 if _V2_VENDORED_PATH.search(loc) else 0
+    return rank, location
+
+
+def _v2_group(finding) -> tuple:
+    scope = (f"{finding.rule_id}@{finding.primary_location}"
+             if finding.rule_id in _V2_ENDPOINT_RULES else "")
+    return (finding.algorithm or "", finding.asset_type or "", finding.mode or "",
+            finding.padding or "", finding.key_size or 0, finding.scanner or "",
+            finding.purpose or "", finding.assurance, _container_state(finding),
+            scope)
+
+
+def _legacy_keys(finding, location: str) -> tuple[str, str]:
+    """The (version 1, version 2) keys of a row headed by ``location``."""
+    base = (finding.algorithm or "", finding.asset_type or "",
+            finding.purpose or "", finding.scanner or "",
+            _LINE_SUFFIX.sub("", location))
+    return tuple(hashlib.sha256("|".join(basis).encode()).hexdigest()[:20]
+                 for basis in (base, ("v2", *base, str(finding.key_size or ""),
+                                      finding.mode or "", finding.padding or "",
+                                      _container_state(finding))))
+
+
+def legacy_asset_key(finding) -> str:
+    """The version 1 key: algorithm, asset type, purpose, scanner, location."""
+    return _legacy_keys(finding, finding.primary_location or "")[0]
+
+
+def _legacy_candidates(findings: list, overrides: dict) -> dict[str, list[int]]:
+    """For each saved legacy key, the positions of every asset it covered."""
+    rows: dict[tuple, list[int]] = {}
+    for i, f in enumerate(findings):
+        rows.setdefault(_v2_group(f), []).append(i)
+    found: dict[str, list[int]] = {}
+    for members in rows.values():
+        headline = min((e.location for i in members for e in findings[i].evidence),
+                       key=_v2_location_order, default="")
+        for key in _legacy_keys(findings[members[0]], headline):
+            if key in overrides:
+                found.setdefault(key, []).extend(members)
+    return found
 
 
 def asset_key(finding) -> str:
     """A stable identity for an asset across rescans of the same estate.
 
-    Included: algorithm, asset type, cryptographic purpose, the sensor that
-    found it, the primary location with any line number stripped, and -- from
-    version 2 -- key size, mode, padding and container effective state, so two
-    inventory rows never share an override.
+    Included: everything that separates one inventory row from another
+    (``normalize.group_key``), so two rows never share an override, and the
+    primary location with any line number stripped. A certificate or private
+    key identified by its content leaves the location out: it is the same
+    asset after its file is moved or copied.
 
-    Excluded: line numbers, rule ids, evidence counts, risk scores.
+    Excluded: line numbers, evidence counts, risk scores, and the rule id
+    unless the algorithm is unresolved and the rule is all there is.
 
     **What survives a rescan.** Edits that move the call site within its file,
     a changed Q-Day, a re-run with different sensors selected, and added or
     removed call sites *as long as the primary location stays the same*.
 
-    **What does not.** Moving or renaming the file; changing the algorithm or
-    its parameters at that site; resolving a previously unknown purpose; and a
-    new call site in a file that sorts ahead of the current primary location
-    (production before vendored before test, then by path), because that file
-    becomes the primary location. The last is a known limitation, recorded in
+    **What does not.** Moving or renaming a file that holds anything but a
+    readable certificate or key; changing the algorithm or its parameters at
+    that site; resolving a previously unknown purpose; and a new call site in
+    a file that sorts ahead of the current primary location (production before
+    vendored before test, then by path), because that file becomes the primary
+    location. The last is a known limitation, recorded in
     docs/research/LIMITATIONS.md: a location-free key would merge unrelated
     assets, which is worse than losing an override visibly.
     """
-    location = _LINE_SUFFIX.sub("", finding.primary_location or "")
-    basis = "|".join((
-        "v2",
-        finding.algorithm or "",
-        finding.asset_type or "",
-        getattr(finding, "purpose", "") or "",
-        finding.scanner or "",
-        location,
-        str(getattr(finding, "key_size", None) or ""),
-        getattr(finding, "mode", None) or "",
-        getattr(finding, "padding", None) or "",
-        _container_state(finding),
-    ))
+    from .engine.normalize import CONTENT_IDENTITY, group_key, identity
+
+    location = ("" if identity(finding).startswith(CONTENT_IDENTITY)
+                else _LINE_SUFFIX.sub("", finding.primary_location or ""))
+    basis = "|".join(("v3", *map(str, group_key(finding)), location))
     return hashlib.sha256(basis.encode()).hexdigest()[:20]
 
 
 def match_overrides(findings, overrides: dict) -> dict[int, tuple[str, "AssetOverride"]]:
     """Which saved override applies to each finding, by position.
 
-    A version-2 key matches directly. Failing that, a version-1 (legacy) key
-    is used only when exactly one finding in this set carries it, so an
-    override saved before the identity change is never fanned out across
-    several assets it was not set for. Returns ``{index: (key, override)}``.
+    A current key matches directly. Failing that, an override saved under an
+    older identity applies when the row it was set on is exactly one asset
+    today. Where that row has since been told apart into several, it applies
+    to none of them -- see ``unresolved_overrides``. Returns
+    ``{index: (key, override)}``.
     """
     if not overrides:
         return {}
     findings = list(findings)
-    legacy_count: dict[str, int] = {}
-    legacy_keys = []
-    for f in findings:
-        k = legacy_asset_key(f)
-        legacy_keys.append(k)
-        legacy_count[k] = legacy_count.get(k, 0) + 1
     out: dict[int, tuple[str, AssetOverride]] = {}
+    for key, members in _legacy_candidates(findings, overrides).items():
+        if len(members) == 1:
+            out[members[0]] = (key, overrides[key])
     for i, f in enumerate(findings):
-        k2 = asset_key(f)
-        if k2 in overrides:
-            out[i] = (k2, overrides[k2])
+        key = asset_key(f)
+        if key in overrides:
+            out[i] = (key, overrides[key])
+    return out
+
+
+def unresolved_overrides(findings, overrides: dict) -> list[dict[str, Any]]:
+    """Saved overrides whose asset is now several, awaiting a decision.
+
+    An operator once gave one row a 25-year lifetime; that row is now 28
+    certificates. Applying the number to all of them, or to the first, would
+    be this tool guessing what the operator meant, and dropping it would lose
+    the only data in the database a person typed. So it is kept, not applied,
+    and listed with the assets it might belong to. An asset the operator has
+    since given its own override is no longer a candidate, and an override
+    with no candidates left is settled.
+    """
+    if not overrides:
+        return []
+    findings = list(findings)
+    out = []
+    for key, members in sorted(_legacy_candidates(findings, overrides).items()):
+        if len(members) < 2:
             continue
-        k1 = legacy_keys[i]
-        if k1 in overrides and legacy_count[k1] == 1:
-            out[i] = (k1, overrides[k1])
+        keys = [k for k in (asset_key(findings[i]) for i in members)
+                if k not in overrides]
+        if keys:
+            out.append({
+                "override_key": key,
+                "override": overrides[key].to_dict(),
+                "candidates": sorted(keys),
+                "reason": (f"saved when {len(members)} of today's assets were one "
+                           f"row; it is not applied to any of them until someone "
+                           f"says which it was meant for"),
+            })
     return out
 
 
@@ -261,6 +334,8 @@ def rescore(findings: list, qday, overrides: Optional[dict] = None,
     overrides = overrides or {}
     profile = profile or R.PROFILE_GENERAL
     matched = match_overrides(findings, overrides)
+    undecided = {k: u["override_key"] for u in unresolved_overrides(findings, overrides)
+                 for k in u["candidates"]}
     applied = 0
     for i, f in enumerate(findings):
         key, override = matched.get(i, ("", None))
@@ -272,13 +347,17 @@ def rescore(findings: list, qday, overrides: Optional[dict] = None,
             applied += 1
         else:
             f.extra.pop("override_key", None)
+        if f.extra["asset_key"] in undecided:
+            f.extra["override_unresolved"] = undecided[f.extra["asset_key"]]
+        else:
+            f.extra.pop("override_unresolved", None)
         risk.score_finding(f, qday, criticality=criticality_for(f),
                            override=override)
         rec = R.recommend(f, profile)
         if rec:
             rec = R.enrich(f, rec, getattr(override, "constraints", None))
         f.recommendation = rec.to_dict() if rec else None
-    findings.sort(key=lambda f: -f.risk_score)
+    findings.sort(key=lambda f: (-f.risk_score, f.id))
     return applied
 
 

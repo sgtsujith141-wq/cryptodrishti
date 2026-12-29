@@ -44,6 +44,7 @@ def test_identical_scans_have_no_changes(tmp_path):
     assert out["summary"]["unchanged"] == len(a.findings)
 
 
+@pytest.mark.usefixtures("broad_rules")
 def test_added_removed_and_parameter_change(tmp_path):
     _write(tmp_path, BASE_FILES)
     base = _scan(tmp_path)
@@ -96,6 +97,15 @@ def test_different_targets_are_refused(tmp_path):
     with pytest.raises(diff.IncomparableScans):
         diff.compare(a, b)
     assert diff.compare(a, b, allow_different_targets=True)["same_target"] is False
+
+
+def test_scans_made_under_different_asset_identities_are_refused(tmp_path):
+    """Otherwise an upgrade reads as nearly every asset removed and re-added."""
+    _write(tmp_path, BASE_FILES)
+    base, head = _scan(tmp_path), _scan(tmp_path)
+    del base.stats["asset_key_version"]             # saved before the field existed
+    with pytest.raises(diff.IncomparableScans, match="Rescan"):
+        diff.compare(base, head)
 
 
 def test_api_and_cli_diff(tmp_path, capsys):

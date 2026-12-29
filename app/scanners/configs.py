@@ -9,7 +9,6 @@ first wave of any migration programme.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Iterator, Optional
@@ -99,7 +98,7 @@ def iter_config_files(root: Path, max_files: int = 800,
                       coverage: Optional[dict] = None,
                       state: Optional[dict] = None) -> Iterator[tuple[Path, str]]:
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in fspolicy.walk(root, policy):
         if policy and policy.exhausted():
             return
         fspolicy.filter_dirnames(dirpath, dirnames, config.SKIP_DIRS, root, policy)

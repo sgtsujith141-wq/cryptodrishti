@@ -92,6 +92,15 @@ def compare(base: ScanResult, head: ScanResult,
             f"scans have different declared targets: {base.target.kind}:{base.target.value} "
             f"vs {head.target.kind}:{head.target.value}")
 
+    # Scans saved before the field existed used the identity before it.
+    versions = [r.stats.get("asset_key_version", 2) for r in (base, head)]
+    if versions[0] != versions[1]:
+        raise IncomparableScans(
+            "these scans identify assets differently: one was made before "
+            "certificates, keys and unresolved algorithms became assets of their "
+            "own, so nearly every row would read as added or removed. Rescan the "
+            "older revision to compare them.")
+
     base_state = C.state_of(base.stats)
     head_state = C.state_of(head.stats)
     removal_confirmable = head_state == C.COMPLETE

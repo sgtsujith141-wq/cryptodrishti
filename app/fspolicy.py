@@ -27,7 +27,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 # Directories that are synthetic, enormous, or recursive by construction.
 # Walking any of these is never the operator's intent.
@@ -63,10 +63,14 @@ class FsPolicy:
     deadline: Optional[float] = None       # monotonic time after which to stop
     follow_symlinks_outside: bool = False
     max_entries: int = 400_000             # directory entries visited, not files read
+    # Set when the target is one file: ``root`` is then the directory holding
+    # it and this is the only name in it that may be read.
+    only: str = ""
 
     # Populated as the walk proceeds, then reported.
     skipped: dict[str, int] = field(default_factory=dict)
     examples: list[str] = field(default_factory=list)
+    pruned: dict[str, set[str]] = field(default_factory=dict)
     _entries: int = 0
 
     def note(self, reason: str, path: str = "") -> None:
@@ -96,6 +100,9 @@ class FsPolicy:
         out: dict = {"skipped": dict(self.skipped), "entries_visited": self._entries}
         if self.examples:
             out["skipped_examples"] = list(self.examples)
+        if self.pruned:
+            out["directories_skipped"] = {name: len(paths) for name, paths
+                                          in sorted(self.pruned.items())}
         if self.expired():
             out["incomplete"] = "scan deadline reached; the inventory is partial"
         elif self._entries > self.max_entries:
@@ -123,7 +130,39 @@ def resolve_root(path: str | Path) -> Path:
             raise PathRefused(
                 f"{root} is inside {denied}, a synthetic or system filesystem "
                 f"this tool will not walk.")
+    if not (root.is_dir() or root.is_file()):
+        raise PathRefused(f"{root} is neither a directory nor a regular file.")
     return root
+
+
+def scan_base(root: Path) -> tuple[Path, str]:
+    """The directory to scan from, and the one name to read in it, if any.
+
+    A single file is scanned as a tree containing only that file. The sensors
+    then need no second code path, and its findings are located by file name
+    rather than by the ``"."`` a path relative to itself would give.
+    """
+    return (root.parent, root.name) if root.is_file() else (root, "")
+
+
+def walk(root: Path, policy: Optional[FsPolicy] = None
+         ) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` in sorted order, honouring a single-file target.
+
+    The order a filesystem lists names in differs between machines and
+    between two checkouts on one machine. Sorting makes a file cap cut the
+    same files off everywhere.
+    """
+    if policy and policy.only:
+        yield str(root), [], [policy.only]
+        return
+    if root.is_file():
+        yield str(root.parent), [], [root.name]
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        filenames.sort()
+        yield dirpath, dirnames, filenames
 
 
 def should_traverse(dirpath: str) -> bool:
@@ -156,6 +195,8 @@ def escapes(path: Path, root: Path) -> bool:
 def readable(path: Path, root: Path, policy: Optional[FsPolicy] = None) -> bool:
     """Whether a sensor may open this file. Records the reason when it may not."""
     name = path.name
+    if policy and policy.only and name != policy.only:
+        return False                # a sibling of the one file asked about
     low = name.lower()
 
     if low in NEVER_READ_NAMES or path.suffix.lower() in NEVER_READ_SUFFIXES:
@@ -178,6 +219,14 @@ def readable(path: Path, root: Path, policy: Optional[FsPolicy] = None) -> bool:
     return True
 
 
+# Skipped directories that hold tool state rather than anyone's code. Listing
+# them as exclusions would put ".git" in front of every reader of every scan.
+_UNREMARKABLE_DIRS = frozenset({
+    ".git", ".hg", ".svn", "__pycache__", ".mypy_cache", ".pytest_cache",
+    ".idea", ".vscode", ".eggs", ".tox", ".gradle",
+})
+
+
 def filter_dirnames(dirpath: str, dirnames: list[str], skip: set[str],
                     root: Path, policy: Optional[FsPolicy] = None) -> None:
     """Prune a walk's ``dirnames`` in place.
@@ -185,11 +234,17 @@ def filter_dirnames(dirpath: str, dirnames: list[str], skip: set[str],
     Removes the caller's own skip set, synthetic filesystems, and directory
     symlinks that leave the root -- ``os.walk`` does not follow those by
     default, but pruning them keeps them out of the visited count and makes
-    the refusal visible in the report.
+    the refusal visible in the report. What the skip set removed is recorded
+    too: a ``dist`` directory nobody looked in is a limit of the inventory.
     """
+    if policy and policy.only:
+        dirnames[:] = []
+        return
     keep: list[str] = []
-    for d in dirnames:
+    for d in sorted(dirnames):
         if d in skip:
+            if policy and d not in _UNREMARKABLE_DIRS:
+                policy.pruned.setdefault(d, set()).add(os.path.join(dirpath, d))
             continue
         full = os.path.join(dirpath, d)
         if not should_traverse(full):
