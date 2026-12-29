@@ -231,6 +231,19 @@ for _curve, _sec, _pk in (("p-256", 128, 64), ("p-384", 192, 96), ("p-521", 256,
         note="Elliptic-curve discrete log is polynomial-time under Shor.",
     ))
 
+# RFC 5639. Curve OIDs from its appendix A.2; used in German and other European
+# public-sector profiles.
+for _size, _oid in ((256, 7), (384, 11), (512, 13)):
+    _register(_a(
+        key=f"ecdsa-brainpool-p{_size}r1", name=f"ECDSA brainpoolP{_size}r1",
+        family="ECDSA", primitive=PRIM_SIGNATURE, quantum_class=BROKEN,
+        classical_bits=_size // 2, nist_level=0,
+        oid=f"1.3.36.3.3.2.8.1.1.{_oid}", standard="RFC 5639 (not a NIST curve)",
+        public_key_bytes=_size // 4, signature_bytes=_size // 4,
+        purposes=(P.SIGNATURE,),
+        note="Elliptic-curve discrete log is polynomial-time under Shor.",
+    ))
+
 _register(_a(key="ecdsa", name="ECDSA (unspecified curve)", family="ECDSA",
              primitive=PRIM_SIGNATURE, quantum_class=BROKEN, nist_level=0,
              oid="1.2.840.10045.2.1", standard="FIPS 186-5", purposes=(P.SIGNATURE,),
@@ -522,6 +535,114 @@ _register(_a(key="hmac", name="HMAC", family="HMAC", primitive=PRIM_MAC,
              quantum_class=SAFE, purposes=(P.AUTHENTICATION,), standard="FIPS 198-1",
              note="Security follows the underlying hash and key length."))
 
+_register(_a(key="cmac", name="CMAC", family="CMAC", primitive=PRIM_MAC,
+             quantum_class=SAFE, purposes=(P.AUTHENTICATION,), standard="SP 800-38B",
+             note="Security follows the underlying block cipher and its key length."))
+
+_register(_a(key="poly1305", name="Poly1305", family="Poly1305", primitive=PRIM_MAC,
+             quantum_class=SAFE, purposes=(P.AUTHENTICATION,), standard="RFC 8439",
+             note="One-time authenticator. The key must never be used for two "
+                  "messages, which is why it is normally derived per message by "
+                  "ChaCha20 or AES."))
+
+_register(_a(key="chacha20-poly1305", name="ChaCha20-Poly1305", family="ChaCha20",
+             primitive=PRIM_AE, quantum_class=SAFE, classical_bits=256, nist_level=5,
+             oid="1.2.840.113549.1.9.16.3.18", purposes=(P.ENCRYPTION,),
+             standard="RFC 8439",
+             note="Authenticated encryption with a 256-bit key. The OID is the CMS "
+                  "one (RFC 8103)."))
+
+_register(_a(key="ripemd160", name="RIPEMD-160", family="RIPEMD", primitive=PRIM_HASH,
+             quantum_class=WEAKENED, classical_bits=80, nist_level=0,
+             preimage_bits=160, oid="1.3.36.3.2.1", purposes=(P.HASHING,),
+             standard="ISO/IEC 10118-3",
+             note="A 160-bit output gives 80-bit collision strength at best. Not a "
+                  "NIST-approved hash."))
+
+_register(_a(key="twofish", name="Twofish", family="Twofish", primitive=PRIM_BLOCK_CIPHER,
+             quantum_class=WEAKENED, purposes=(P.ENCRYPTION,),
+             note="128-bit block, 128 to 256-bit key; size not resolved. AES finalist, "
+                  "no practical break known, not a NIST-approved cipher."))
+
+_register(_a(key="aria", name="ARIA (unspecified size)", family="ARIA",
+             primitive=PRIM_BLOCK_CIPHER, quantum_class=WEAKENED,
+             purposes=(P.ENCRYPTION,), standard="RFC 5794",
+             note="Korean national standard with the AES block and key sizes. Key size "
+                  "not resolved from the call site."))
+
+# ---- Chinese national algorithms ------------------------------------------
+
+_register(_a(key="sm2", name="SM2", family="SM2", primitive=PRIM_PKE,
+             quantum_class=BROKEN, classical_bits=128, nist_level=0,
+             oid="1.2.156.10197.1.301", standard="GB/T 32918 / RFC 8998",
+             public_key_bytes=64, signature_bytes=64,
+             # One name for a signature, a key exchange and an encryption scheme.
+             purposes=(P.SIGNATURE, P.KEY_ESTABLISHMENT),
+             note="Elliptic-curve suite over a 256-bit curve. Broken by Shor."))
+
+_register(_a(key="sm3", name="SM3", family="SM3", primitive=PRIM_HASH,
+             quantum_class=SAFE, classical_bits=128, nist_level=2, preimage_bits=256,
+             oid="1.2.156.10197.1.401", purposes=(P.HASHING,),
+             standard="GB/T 32905 / RFC 8998",
+             note="256-bit output, the same generic margins as SHA-256. Not a "
+                  "NIST-approved hash."))
+
+_register(_a(key="sm4", name="SM4", family="SM4", primitive=PRIM_BLOCK_CIPHER,
+             quantum_class=WEAKENED, classical_bits=128, nist_level=1,
+             oid="1.2.156.10197.1.104", purposes=(P.ENCRYPTION,),
+             standard="GB/T 32907 / RFC 8998",
+             note="128-bit key only, so there is no larger parameter set to move to."))
+
+# ---- Key derivation -------------------------------------------------------
+#
+# None of these rests on factoring or discrete logarithms, so none is broken by
+# Shor. For the password-based ones the attack that matters is guessing the
+# password, and what resists it is the cost per guess: parameters this registry
+# does not see. The notes say so rather than calling them adequate.
+
+_register(_a(key="pbkdf2", name="PBKDF2", family="PBKDF2", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,),
+             oid="1.2.840.113549.1.5.12", standard="RFC 8018 / SP 800-132",
+             note="Strength is that of the password and the iteration count. SP 800-132 "
+                  "asks for a random salt of at least 128 bits and as many iterations as "
+                  "users will tolerate, 1,000 being the floor. Not memory-hard."))
+
+_register(_a(key="hkdf", name="HKDF", family="HKDF", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,),
+             standard="RFC 5869 / SP 800-56C",
+             note="Extract-and-expand over HMAC. Security follows the input key "
+                  "material and the hash. Not for passwords: it has no work factor."))
+
+_register(_a(key="kbkdf", name="KBKDF", family="KBKDF", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,), standard="SP 800-108",
+             note="Counter, feedback and double-pipeline modes over HMAC, CMAC or KMAC. "
+                  "Security follows the input key and the underlying function."))
+
+_register(_a(key="concat-kdf", name="Concatenation KDF", family="Concat KDF",
+             primitive=PRIM_KDF, quantum_class=SAFE, purposes=(P.KEY_DERIVATION,),
+             standard="SP 800-56C",
+             note="One-step derivation from a shared secret; the KDF of JOSE ECDH-ES "
+                  "(RFC 7518 s4.6.2). Safe itself, but the shared secret it is fed "
+                  "usually comes from a key agreement that is not."))
+
+_register(_a(key="scrypt", name="scrypt", family="scrypt", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,),
+             oid="1.3.6.1.4.1.11591.4.11", standard="RFC 7914",
+             note="Memory-hard. Strength is that of the password and the N, r and p "
+                  "parameters."))
+
+_register(_a(key="bcrypt", name="bcrypt", family="bcrypt", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,),
+             standard="Provos and Mazieres, USENIX 1999",
+             note="Strength is that of the password and the cost factor. Uses at most "
+                  "72 bytes of the password. Not a NIST-approved function."))
+
+_register(_a(key="argon2", name="Argon2", family="Argon2", primitive=PRIM_KDF,
+             quantum_class=SAFE, purposes=(P.KEY_DERIVATION,), standard="RFC 9106",
+             note="Memory-hard. RFC 9106 recommends Argon2id with 2 GiB and one pass, or "
+                  "64 MiB and three passes where memory is short. Not a NIST-approved "
+                  "function."))
+
 # ---- Post-quantum: the migration targets --------------------------------
 
 _register(_a(key="ml-kem-512", name="ML-KEM-512", family="ML-KEM", primitive=PRIM_KEM,
@@ -538,6 +659,11 @@ _register(_a(key="ml-kem-1024", name="ML-KEM-1024", family="ML-KEM", primitive=P
              quantum_class=SAFE, nist_level=5, purposes=(P.KEY_ESTABLISHMENT,), standard="FIPS 203",
              public_key_bytes=1568, ciphertext_bytes=1568,
              note="Category 5. For long-lived or highly classified material."))
+
+_register(_a(key="ml-kem", name="ML-KEM (unspecified size)", family="ML-KEM",
+             primitive=PRIM_KEM, quantum_class=SAFE, purposes=(P.KEY_ESTABLISHMENT,),
+             standard="FIPS 203",
+             note="Parameter set not resolved from the call site."))
 
 _register(_a(key="ml-dsa-44", name="ML-DSA-44", family="ML-DSA", primitive=PRIM_SIGNATURE,
              quantum_class=SAFE, nist_level=2, purposes=(P.SIGNATURE,), standard="FIPS 204",
@@ -599,6 +725,10 @@ _register(_a(key="lms", name="LMS", family="LMS", primitive=PRIM_SIGNATURE,
                   "state can be guaranteed never to be reused."))
 
 # ---- Protocols -----------------------------------------------------------
+
+_register(_a(key="ssl3.0", name="SSL 3.0", family="TLS", primitive=PRIM_AE,
+             quantum_class=WEAKENED, nist_level=0, purposes=(P.TRANSPORT,), disallowed_after=2015,
+             note="Prohibited by RFC 7568 (POODLE, RC4). Remove."))
 
 _register(_a(key="tls1.0", name="TLS 1.0", family="TLS", primitive=PRIM_AE,
              quantum_class=WEAKENED, nist_level=0, purposes=(P.TRANSPORT,), disallowed_after=2020,

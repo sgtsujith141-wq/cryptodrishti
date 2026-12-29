@@ -272,6 +272,11 @@ def recommend(f: Finding, profile: str = PROFILE_GENERAL) -> Optional[Recommenda
         rec.purpose_evidence = why
         return rec
 
+    # Before the "already safe" answer: for a password-based function that would
+    # vouch for a work factor nobody has looked at.
+    if alg.primitive == K.PRIM_KDF:
+        return finish(_recommend_kdf(alg))
+
     # Already safe: nothing to do, but say why so the UI can show progress.
     if alg.quantum_class == K.SAFE:
         return finish(Recommendation(
@@ -541,6 +546,36 @@ def _recommend_hash(alg, profile: str, purpose: str = P.HASHING) -> Recommendati
         size_note="Digest length changes; check any fixed-width storage of digests.",
         library_support=LIBRARY_SUPPORT["aes"],
         effort=effort, confidence=conf,
+    )
+
+
+_PASSWORD_KDF_CHECK = {
+    "pbkdf2": ("Check that the salt is random and at least 128 bits, and raise the "
+               "iteration count to what users will tolerate (SP 800-132 s5). Where "
+               "approval is not required, Argon2id resists hardware guessing better."),
+    "scrypt": "Check the N, r and p parameters against current guidance.",
+    "bcrypt": ("Check the cost factor, and that passwords over 72 bytes are not cut "
+               "off silently."),
+    "argon2": "Check the variant (Argon2id) and the parameters against RFC 9106 s4.",
+}
+
+
+def _recommend_kdf(alg) -> Recommendation:
+    """Nothing to migrate, which is not the same as nothing to check."""
+    check = _PASSWORD_KDF_CHECK.get(alg.key)
+    if check:
+        rationale = (f"{alg.name} is not broken by a quantum computer. Its strength is "
+                     f"set by the password and the cost parameters, which the evidence "
+                     f"does not show.")
+    else:
+        rationale = (f"{alg.name} is not broken by a quantum computer. The derived key "
+                     f"is as strong as the secret it is derived from.")
+        check = ("Trace the input secret. If it comes from RSA, DH or ECDH, that key "
+                 "establishment is what has to change; the derivation can stay.")
+    return Recommendation(
+        target=alg.key, target_name=alg.name, rationale=rationale,
+        action="No quantum migration required. " + check,
+        effort="low", confidence=0.9,
     )
 
 

@@ -8,18 +8,30 @@ Two passes:
    confidence.
 
 2. **Pattern pass** (every language). Applies the rule pack from
-   ``knowledge.rules_source``. Lines that are obviously comments are skipped
-   first, which removes the bulk of false positives in C and Java codebases
+   ``knowledge.rules``. A match inside a comment or a docstring is
+   dropped, which removes the bulk of false positives in C and Java codebases
    where licence headers and design notes mention algorithms by name.
 
-Where both passes see the same line, the AST result wins.
+Where both passes see the same line, the AST result wins. Python that
+``ast.parse`` rejects gets the pattern pass alone and is counted as such.
+
+**One file cannot hold a scan.** Work per file is linear in its size, and both
+passes check a budget as they go: the scan's deadline, and a limit on the
+processor time spent on any single file. A file that runs out keeps the
+findings already made and is counted as not inspected. What cannot be
+interrupted is a single ``ast.parse`` or one pattern over one file, so a scan
+can overrun by the longest of those: two to three seconds for a file at the
+size limit.
 """
 
 from __future__ import annotations
 
 import ast
 import os
+import re
 import threading
+import time
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
@@ -34,19 +46,39 @@ from ..models import (
     ASSET_ALGORITHM, ASSET_PROTOCOL, ASSURANCE_USED, Evidence, Finding,
     TECH_AST, TECH_PATTERN,
 )
+from .sourcetext import SourceText
 
 SCANNER = "source"
 
-# Lines starting with these are treated as comments and skipped by the
-# pattern pass. Cheap, and it removes most licence-header noise.
-_COMMENT_PREFIXES = ("//", "/*", "*", "#", "--", ";", "<!--")
+# Processor seconds one file may take. The slowest real file seen in 24 projects
+# needs under one; this is for the file nobody has seen yet.
+FILE_SECONDS = float(os.environ.get("CD_FILE_SECONDS", 10))
+
+UNPARSED = "Python file could not be parsed; pattern rules only"
+FILE_LIMIT = "file exceeded the per-file analysis limit"
+DEADLINE = "scan deadline reached while the file was being analysed"
+UNREADABLE = "file could not be read or analysed"
+RULE_RAISED = "rule match could not be resolved (match dropped)"
 
 
-def _is_comment(line: str) -> bool:
-    s = line.lstrip()
-    if not s:
-        return True
-    return s.startswith(_COMMENT_PREFIXES)
+class _CutShort(Exception):
+    """Analysis of one file stopped before the end. ``str()`` is the reason."""
+
+
+class _Budget:
+    """How long one file may be worked on."""
+
+    def __init__(self, deadline: Optional[float] = None) -> None:
+        self.deadline = deadline
+        # Processor time of this thread, so that a file is not charged for
+        # the other files being read at the same moment.
+        self.limit = time.thread_time() + FILE_SECONDS
+
+    def check(self) -> None:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise _CutShort(DEADLINE)
+        if time.thread_time() >= self.limit:
+            raise _CutShort(FILE_LIMIT)
 
 
 def iter_source_files(root: Path, max_files: int = config.MAX_FILES,
@@ -63,16 +95,27 @@ def iter_source_files(root: Path, max_files: int = config.MAX_FILES,
     ``coverage`` receives a count for every supported file that is *not*
     yielded, by reason. ``state["capped"]`` is set when ``max_files`` stopped
     the walk while supported files may remain -- previously both were silent.
+    Files in a programming language there are no rules for are counted as
+    excluded, by extension.
+
+    ``root`` may be a single file. Directories and files are visited in name
+    order, so that a capped walk covers the same files on every machine.
     """
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
+    tree = ([(str(root.parent), [], [root.name])] if root.is_file()
+            else os.walk(root))
+    for dirpath, dirnames, filenames in tree:
         if policy and policy.exhausted():
             return
+        dirnames.sort()
         fspolicy.filter_dirnames(dirpath, dirnames, config.SKIP_DIRS, root, policy)
-        for name in filenames:
+        for name in sorted(filenames):
             if policy and not policy.count_entry():
                 return
             if rs.language_for(name) is None:
+                ext = os.path.splitext(name)[1].lower()
+                if ext in rs.NO_RULES_EXT:
+                    C.count(coverage, "excluded", f"no rules for this language ({ext})")
                 continue
             p = Path(dirpath) / name
             if policy and not fspolicy.readable(p, root, policy):
@@ -112,7 +155,7 @@ _PY_CURVES = {
 
 _PY_SSL_PROTO = {
     "PROTOCOL_TLSv1": "tls1.0", "PROTOCOL_TLSv1_1": "tls1.1",
-    "PROTOCOL_TLSv1_2": "tls1.2", "PROTOCOL_SSLv3": "tls1.0",
+    "PROTOCOL_TLSv1_2": "tls1.2", "PROTOCOL_SSLv3": "ssl3.0",
     "PROTOCOL_SSLv23": "tls1.2",
 }
 
@@ -169,7 +212,7 @@ _PY_HASHES = {
     "SHA3_384": "sha3-384", "SHA3_512": "sha3-512",
     "SHAKE128": "shake128", "SHAKE256": "shake256",
     "BLAKE2b": "blake2b", "BLAKE2s": "blake2s",
-    "SM3": "unknown",
+    "SM3": "sm3",
 }
 
 # hashlib function names, which use a different spelling from the hazmat
@@ -204,17 +247,75 @@ def _const_int(node: ast.AST) -> Optional[int]:
     return None
 
 
-def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
-        return []
+def _names(*names: str) -> re.Pattern:
+    return re.compile(r"\b(?:" + "|".join(sorted(names, key=len, reverse=True)) + r")\b")
 
-    out: list[Finding] = []
+
+# Every finding of the AST pass needs one of these words in the file. The walk
+# costs far more than this search and most files in a real tree contain none
+# of them, so a name the pass learns to recognise must be added here too.
+_PY_WORDS = _names("hashlib", "generate_private_key", "ECDSA", "ECDH", "random",
+                   "AES", "DES", "DES3", "ARC4", "Blowfish",
+                   "algorithms", "modes", "hashes", "padding",
+                   *_PY_CURVES, *_PY_SSL_PROTO)
+
+_PY_RANDOM = {"random", "randint", "choice", "randrange", "getrandbits", "shuffle"}
+
+# The last name of every call the pass acts on.
+_PY_CALLS = {"new", "generate_private_key", "ECDSA", "ECDH",
+             *_PY_HASHLIB, *_PY_CURVES, *_PY_RANDOM}
+
+_CHECK_EVERY = 512          # syntax nodes, or matches, between budget checks
+
+
+def _parse_python(src: SourceText) -> Optional[ast.AST]:
+    """The syntax tree, or ``None`` when Python itself rejects the file."""
+    try:
+        return ast.parse(src.text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def _within(budget: _Budget, items: Iterable) -> Iterator:
+    """Pass ``items`` through, checking the budget every so often."""
+    for n, item in enumerate(items):
+        if n % _CHECK_EVERY == 0:
+            budget.check()
+        yield item
+
+
+def _docstrings(tree: ast.AST, budget: _Budget) -> set[tuple[int, int]]:
+    """Where the strings that are statements begin: (line, column)."""
+    return {(node.value.lineno, node.value.col_offset)
+            for node in _within(budget, ast.walk(tree))
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+
+
+def _last_name(node: ast.AST) -> str:
+    """``c`` of ``a.b.c``. Cheap, so it can be asked before ``_dotted``."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _scan_python_ast(src: SourceText, tree: ast.AST, rel: str,
+                     out: list[Finding], budget: _Budget) -> None:
+    """Append findings to ``out``, so that those made before the budget ran
+    out survive."""
+    if not _PY_WORDS.search(src.text):
+        return
+
+    calls: list[ast.Call] = []
+    attributes: list[ast.Attribute] = []
+    for node in _within(budget, ast.walk(tree)):
+        if isinstance(node, ast.Call):
+            calls.append(node)
+        elif isinstance(node, ast.Attribute):
+            attributes.append(node)
 
     def emit(alg: str, line: int, symbol: str, title: str, detail: str = "",
              conf: float = 0.95, asset: str = ASSET_ALGORITHM, **extra) -> None:
-        snippet = text.splitlines()[line - 1].strip()[:200] if 0 < line <= text.count("\n") + 1 else ""
+        snippet = src.snippet(line)
         purpose = extra.pop("purpose", "") or K.default_purpose(alg)
         why = extra.pop("purpose_evidence", "")
         if not why and purpose != P.UNKNOWN:
@@ -232,13 +333,11 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
             extra=extra,
         ))
 
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+    for node in _within(budget, calls):
+        tail = _last_name(node.func)
+        if tail not in _PY_CALLS:
             continue
         name = _dotted(node.func)
-        if not name:
-            continue
-        tail = name.rsplit(".", 1)[-1]
         line = getattr(node, "lineno", 0)
 
         # hashlib.md5() / hashlib.sha3_512() / hashlib.new("blake2b")
@@ -308,8 +407,7 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
             emit(rs._norm_alg(fam), line, name, "Block cipher instantiated", context=fam)
 
         # random.random(), random.randint(...)
-        elif name.startswith("random.") and tail in (
-                "random", "randint", "choice", "randrange", "getrandbits", "shuffle"):
+        elif name.startswith("random.") and tail in _PY_RANDOM:
             emit("weak-rng", line, name, "Non-cryptographic random number generator",
                  "Python's random module is a Mersenne Twister; observing a few "
                  "outputs recovers its internal state. Use secrets or os.urandom.",
@@ -321,17 +419,9 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
     # *into* Cipher(...) rather than invoked on its own -- so they need their
     # own pass. This is the dominant crypto library in modern Python and
     # missing it means missing most real findings.
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Attribute):
-            continue
-        full = _dotted(node)
-        if not full:
-            continue
-        head, _, attr = full.rpartition(".")
-        head = head.rsplit(".", 1)[-1]
-        line = getattr(node, "lineno", 0)
-        snippet = (text.splitlines()[line - 1].strip()[:200]
-                   if 0 < line <= text.count("\n") + 1 else "")
+    for node in _within(budget, attributes):
+        head, attr = _last_name(node.value), node.attr
+        line = node.lineno
 
         alg = title = None
         detail = ""
@@ -365,6 +455,7 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
                           "attacks; prefer OAEP.")
 
         if alg and title:
+            full = _dotted(node)
             out.append(Finding(
                 algorithm=alg, asset_type=ASSET_ALGORITHM, scanner=SCANNER,
                 title=title, detail=detail, rule_id=f"py.ast.hazmat.{head}",
@@ -372,14 +463,14 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
                 purpose=purpose or K.default_purpose(alg),
                 purpose_evidence=why if purpose else "",
                 evidence=[Evidence(location=rel, line=line, symbol=full,
-                                   snippet=snippet, technique=TECH_AST,
+                                   snippet=src.snippet(line), technique=TECH_AST,
                                    confidence=0.92, context=attr,
                                    assurance=ASSURANCE_USED)],
             ))
 
     # ssl.PROTOCOL_* referenced as attributes rather than calls
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in _PY_SSL_PROTO:
+    for node in attributes:
+        if node.attr in _PY_SSL_PROTO:
             full = _dotted(node)
             if full.startswith("ssl."):
                 out.append(Finding(
@@ -393,30 +484,29 @@ def _scan_python_ast(path: Path, text: str, rel: str) -> list[Finding]:
                                        context=node.attr, assurance=ASSURANCE_USED)],
                 ))
 
-    return out
-
 
 # --------------------------------------------------------------------------
 # Pattern pass
 # --------------------------------------------------------------------------
 
-def _scan_patterns(text: str, lang: str, rel: str,
-                   skip_lines: set[int],
-                   problems: Optional[list] = None) -> list[Finding]:
-    out: list[Finding] = []
-    rules = rs.rules_for(lang)
-    if not rules:
-        return out
+def _scan_patterns(src: SourceText, rel: str, seen: dict[int, set],
+                   out: list[Finding], budget: _Budget,
+                   problems: Optional[list] = None) -> None:
+    """Append findings to ``out``, so that those made before the budget ran
+    out survive.
 
-    lines = text.splitlines()
-    for rule in rules:
-        pat = rule.compiled()
-        for m in pat.finditer(text):
-            line_no = text.count("\n", 0, m.start()) + 1
-            if line_no in skip_lines:
+    ``seen`` maps each line the AST pass reported to the cipher modes it named
+    there. The language's own rules have nothing to add on such a line; the
+    rules common to all languages look for other things -- a key, a secret, ECB
+    -- and are only silenced by the same mode.
+    """
+    for rule in rs.rules_for(src.lang):
+        budget.check()
+        for m in _within(budget, rule.matches(src.text)):
+            line_no = src.line_of(m.start())
+            if line_no in seen and "*" not in rule.languages:
                 continue
-            raw_line = lines[line_no - 1] if line_no <= len(lines) else ""
-            if _is_comment(raw_line):
+            if src.in_comment(m.start()):
                 continue
             try:
                 res = rule.resolve(m)
@@ -424,11 +514,13 @@ def _scan_patterns(text: str, lang: str, rel: str,
                 # A match the resolver could not interpret is a match we did
                 # not report. Recorded, so the gap is visible.
                 if problems is not None:
-                    problems.append(f"{rule.id} at {rel}:{line_no}: "
+                    problems.append(f"{RULE_RAISED}: {rule.id} at {rel}:{line_no}: "
                                     f"{type(exc).__name__}")
                 continue
             if res.get("skip"):
                 continue           # the resolver judged the match not a finding
+            if res.get("mode") and res["mode"] in seen.get(line_no, ()):
+                continue
             alg = res.get("algorithm") or "unknown"
 
             # Purpose resolution order, most specific first:
@@ -460,7 +552,7 @@ def _scan_patterns(text: str, lang: str, rel: str,
                 evidence=[Evidence(
                     location=rel, line=line_no,
                     symbol=m.group(0)[:80].strip(),
-                    snippet=raw_line.strip()[:200],
+                    snippet=src.snippet(line_no),
                     technique=TECH_PATTERN,
                     confidence=rule.confidence,
                     context=res.get("context", ""),
@@ -468,35 +560,50 @@ def _scan_patterns(text: str, lang: str, rel: str,
                 )],
                 extra=res.get("extra", {}) or {},
             ))
-    return out
 
 
 def analyse_text(text: str, rel: str, filename: str = "",
-                 problems: Optional[list] = None) -> list[Finding]:
+                 problems: Optional[list] = None,
+                 deadline: Optional[float] = None) -> list[Finding]:
     """Run both passes over source held in memory.
 
     Split out of ``scan_file`` so a caller that already has the bytes -- the
     container sensor reading a layer -- gets exactly the same detection as a
     file on disk, rather than a second implementation that drifts from it.
+
+    ``problems`` receives one ``reason: detail`` string for everything that
+    kept the file from being inspected in full. ``deadline`` is a
+    ``time.monotonic()`` value after which work on the file stops.
     """
     lang = rs.language_for(filename or rel)
     if lang is None or not text.strip():
         return []
 
+    problems = [] if problems is None else problems
     findings: list[Finding] = []
-    skip: set[int] = set()
-
-    if lang == "python":
-        ast_findings = _scan_python_ast(None, text, rel)
-        findings.extend(ast_findings)
-        skip = {e.line for f in ast_findings for e in f.evidence if e.line}
-
-    findings.extend(_scan_patterns(text, lang, rel, skip, problems))
+    budget = _Budget(deadline)
+    try:
+        budget.check()
+        src = SourceText(text, lang)
+        seen: dict[int, set] = {}
+        if lang == "python":
+            tree = _parse_python(src)
+            if tree is None:
+                problems.append(f"{UNPARSED}: {rel}")
+            else:
+                src.docstrings = lambda: _docstrings(tree, budget)
+                _scan_python_ast(src, tree, rel, findings, budget)
+                for f in findings:
+                    seen.setdefault(f.evidence[0].line, set()).add(f.mode)
+        _scan_patterns(src, rel, seen, findings, budget, problems)
+    except _CutShort as stop:
+        problems.append(f"{stop}: {rel}")
     return findings
 
 
 def scan_file(path: Path, root: Path,
-              problems: Optional[list] = None) -> list[Finding]:
+              problems: Optional[list] = None,
+              deadline: Optional[float] = None) -> list[Finding]:
     """Scan one file. A read failure is appended to ``problems`` if given."""
     lang = rs.language_for(path.name)
     if lang is None:
@@ -505,15 +612,16 @@ def scan_file(path: Path, root: Path,
         text = fspolicy.read_text_checked(path, root)
     except (OSError, fspolicy.PathRefused) as exc:
         if problems is not None:
-            problems.append(f"unreadable: {type(exc).__name__}")
+            problems.append(f"{UNREADABLE}: {type(exc).__name__}")
         return []
 
     try:
-        rel = str(path.relative_to(root))
+        # A root that is itself the file is reported by its name, not as ".".
+        rel = path.name if path == root else str(path.relative_to(root))
     except ValueError:
         rel = str(path)
 
-    return analyse_text(text, rel, path.name, problems)
+    return analyse_text(text, rel, path.name, problems, deadline)
 
 
 def scan(root: str | Path, max_files: int = config.MAX_FILES,
@@ -530,11 +638,13 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
     **Deadline.** Work is submitted in a bounded window of ``2 x workers``
     files, and the deadline is checked before every submission. Once it has
     passed nothing new starts and queued work is cancelled. Python threads
-    cannot be killed safely, so files already being read run to completion:
-    the overrun is bounded by the files already *started* (at most ``workers``),
+    cannot be killed safely, so files already being read stop at their next
+    budget check (see the module docstring): the overrun is bounded by one
+    uninterruptible step in the files already *started* (at most ``workers``),
     not by the size of the tree. A file that was queued but not yet started
-    when the deadline passed is declined when it is reached. (The earlier ``pool.map`` submitted every file up front, and
-    leaving the ``with`` block waited for all of them.)
+    when the deadline passed is declined when it is reached. (The earlier
+    ``pool.map`` submitted every file up front, and leaving the ``with`` block
+    waited for all of them.)
 
     ``scan_one`` replaces ``scan_file`` for tests.
     """
@@ -558,6 +668,8 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
         lang = rs.language_for(f.name) or "other"
         langs[lang] = langs.get(lang, 0) + 1
     stats["languages"] = dict(sorted(langs.items(), key=lambda kv: -kv[1]))
+    stats["language_depth"] = {lang: rs.LANGUAGE_DEPTH.get(lang, "generic")
+                               for lang in stats["languages"]}
 
     one = scan_one or scan_file
     problems: list[str] = []
@@ -569,7 +681,8 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
         if policy and policy.expired():
             return None
         local: list[str] = []
-        out = one(p, root, local) if scan_one is None else one(p, root)
+        out = (one(p, root, local, policy.deadline if policy else None)
+               if scan_one is None else one(p, root))
         if local:
             with lock:
                 problems.extend(local)
@@ -604,7 +717,7 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
                 try:
                     got = fut.result()
                 except Exception as exc:          # one bad file never ends the scan
-                    problems.append(f"scanner error: {type(exc).__name__}")
+                    problems.append(f"{UNREADABLE}: {type(exc).__name__}")
                     got = []
                 if got is None:                   # declined at the deadline
                     stopped_early = True
@@ -621,13 +734,13 @@ def scan(root: str | Path, max_files: int = config.MAX_FILES,
         stats["source_incomplete"] = (
             f"stopped after {done:,} of {total:,} files: scan deadline reached")
 
-    unreadable = sum(1 for p in problems if p.startswith(("unreadable", "scanner error")))
-    if unreadable:
-        C.count(coverage, "not_inspected", "file could not be read or analysed",
-                unreadable)
-    resolver = [p for p in problems if not p.startswith(("unreadable", "scanner error"))]
-    if resolver:
-        C.count(coverage, "not_inspected",
-                "rule match could not be resolved (match dropped)", len(resolver))
-        stats["source_resolver_errors"] = resolver[:20]
+    reasons = Counter(p.partition(": ")[0] for p in problems)
+    for reason, n in reasons.items():
+        C.count(coverage, "not_inspected", reason, n)
+    for key, reason in (("source_resolver_errors", RULE_RAISED),
+                        ("source_unparsed", UNPARSED),
+                        ("source_cut_short", FILE_LIMIT)):
+        if reasons[reason]:
+            stats[key] = [p.partition(": ")[2] for p in problems
+                          if p.startswith(reason)][:20]
     return findings, stats
