@@ -46,7 +46,7 @@ about a minute and a half, half of it Django.
 | `labels/*.json` | the labels; no source text, only the SHA-256 of the stripped line |
 | `labels-changelog.json` | every change made to the auditors' labels, with the reason |
 | `reviewed/*.json` | verdicts on findings the base code reported |
-| `results/` | the base-code result and the harness controls |
+| `results/` | the base-code result, the phase 1 result and the harness controls |
 
 ## Labelling rule
 
